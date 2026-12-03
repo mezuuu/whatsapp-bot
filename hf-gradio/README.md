@@ -31,10 +31,10 @@ Space SDK/runtime; the bot does not use a GPU or Gradio UI.
    - Variable `CORS_ORIGIN`: the exact production Vercel origin, such as
      `https://your-project.vercel.app`.
    - Optional variable `DEFAULT_PACK_NAME`.
-6. Commit/push the Space files and wait for the Space to start. The adapter
-   downloads the latest Node.js 22 LTS Linux runtime, verifies its SHA-256
-   checksum against the official Node.js release manifest, installs production
-   dependencies with `npm ci`, then starts `src/index.js`.
+6. Commit/push the Space files and wait for the Space to start. The Gradio
+   image shown in the Space build logs installs Node.js 20; the adapter checks
+   that Node.js 20+ and npm are available, installs production dependencies
+   with `npm ci`, then starts `src/index.js`.
 7. In the Vercel dashboard, use the Space URL ending in `.hf.space` as the
    backend URL and connect to the bot.
 
@@ -43,9 +43,9 @@ repository. Configure secrets in the Space settings instead.
 
 ## Important limitations
 
-- This is an experiment, not a supported Node.js deployment mode for Gradio
-  Spaces. It has not been validated against your Hugging Face account or a
-  running Space.
+- This is an experiment: Hugging Face Gradio Spaces are designed for Gradio
+  applications, not long-running WhatsApp bot processes. It has not been
+  validated for production use.
 - Free Spaces can sleep when unused. The bot may disconnect, and this setup
   does not guarantee 24/7 availability.
 - The default `auth_info/` directory is ephemeral. WhatsApp credentials can be
