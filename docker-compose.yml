@@ -1,0 +1,19 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: wa-sticker-bot-backend
+    restart: unless-stopped
+    ports:
+      - "7860:7860"
+    environment:
+      - PORT=7860
+      - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:?Set ADMIN_PASSWORD_HASH in the project .env file}
+      - CORS_ORIGIN=${CORS_ORIGIN:?Set CORS_ORIGIN in the project .env file}
+      - DEFAULT_PACK_NAME=${DEFAULT_PACK_NAME:-Mezuu Sticker}
+      - AUTH_DIR=/app/auth_info
+      - TMP_DIR=/app/tmp
+    volumes:
+      - ./backend/auth_info:/app/auth_info
+      - ./backend/tmp:/app/tmp

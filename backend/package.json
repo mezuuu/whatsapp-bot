@@ -1,0 +1,26 @@
+{
+  "name": "whatsapp-sticker-bot-backend",
+  "version": "1.0.0",
+  "description": "WhatsApp Sticker & Native Sound Sticker Bot Backend (Baileys + FFmpeg + Socket.IO)",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "hash-password": "node src/hashAdminPassword.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.0.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "node-webpmux": "^3.2.1",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4",
+    "socket.io": "^4.8.4"
+  }
+}
