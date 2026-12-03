@@ -90,7 +90,7 @@ def install_node():
         extracted_root = temporary_path / f"node-{version}-{platform_name}"
         if not (extracted_root / "bin" / "node").is_file():
             raise RuntimeError("The downloaded Node.js archive is missing its runtime.")
-        shutil.copytree(extracted_root, install_root, dirs_exist_ok=True)
+        shutil.copytree(extracted_root, install_root, dirs_exist_ok=True, symlinks=True)
 
     if not node_binary.is_file() or not npm_binary.is_file():
         raise RuntimeError("Node.js installation did not produce both node and npm.")
