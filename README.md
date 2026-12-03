@@ -28,6 +28,7 @@ npm start
 ```
 Masukkan password dashboard saat diminta, lalu simpan hash yang dihasilkan sebagai `ADMIN_PASSWORD_HASH` di `.env` backend. Isi `CORS_ORIGIN` dengan origin frontend yang diizinkan.
 Backend berjalan di `http://localhost:7860`.
+Jangan isi `ADMIN_PASSWORD_HASH` dengan password biasa; aplikasi tidak memakai `ADMIN_PASSWORD` dan tidak melakukan fallback ke plaintext.
 
 ### Frontend (Vite + React)
 Buka terminal baru:
@@ -56,6 +57,8 @@ Set `CORS_ORIGIN` di `.env` root ke origin frontend yang diizinkan.
 ---
 
 ## 3. Deploy Backend ke Hugging Face Spaces (Docker)
+> **Penting:** Hugging Face Docker Spaces memerlukan paket berbayar untuk dibuat. Jika akunmu menggunakan Gradio ZeroGPU gratis, adapter eksperimen ada di [`hf-gradio/README.md`](./hf-gradio/README.md); adapter tersebut bukan jaminan uptime 24/7.
+
 1. Buat Space baru di Hugging Face dengan SDK **Docker** (gunakan Private jika tidak ingin URL Space terlihat publik).
 2. Upload seluruh isi folder `backend/` ke repository Space tersebut (pastikan `Dockerfile`, `package.json`, `README.md`, dan `src/` berada di root repo Space).
 3. Di menu **Settings > Variables and secrets** pada Space:
@@ -63,7 +66,9 @@ Set `CORS_ORIGIN` di `.env` root ke origin frontend yang diizinkan.
    - Tambahkan **Variable** `CORS_ORIGIN` berisi URL Vercel Anda (misal `https://wa-bot-kamu.vercel.app`).
 4. Tunggu hingga build Docker selesai dan status Space menjadi **Running**.
 
-> **Catatan Hosting Gratis:** Container gratis Hugging Face Spaces dapat mengalami *sleep* jika lama tidak ada trafik HTTP dan *ephemeral storage* akan mereset folder `auth_info` saat container di-rebuild/restart. Untuk penggunaan 24/7 tanpa terputus, aktifkan Persistent Storage HF atau jalankan backend di VPS.
+> Pada hardware gratis, Hugging Face Spaces dapat mengalami *sleep* saat tidak digunakan, dan filesystem sementara dapat mereset folder `auth_info` setelah restart/rebuild. Karena itu, deployment ini tidak menjamin sesi WhatsApp persisten atau uptime 24/7.
+
+> **Konfigurasi password:** Secret Hugging Face wajib bernama persis `ADMIN_PASSWORD_HASH` dan berisi hash scrypt hasil `npm run hash-password`—bukan password dashboard biasa. `CORS_ORIGIN` harus berisi origin frontend yang tepat.
 
 ---
 

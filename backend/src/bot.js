@@ -52,7 +52,12 @@ export class WhatsAppBotManager {
     await fs.mkdir(this.config.authDir, { recursive: true });
     const entries = await fs.readdir(this.config.authDir);
     for (const entry of entries) {
-      await fs.rm(path.join(this.config.authDir, entry), { recursive: true, force: true });
+      await fs.rm(path.join(this.config.authDir, entry), {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 200
+      });
     }
   }
 

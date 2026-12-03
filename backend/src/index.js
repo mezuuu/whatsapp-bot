@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import http from 'http';
+import path from 'path';
 import cors from 'cors';
 import express from 'express';
 import { Server } from 'socket.io';
@@ -13,8 +14,8 @@ if (!encodedAdminPasswordHash) {
 }
 const adminPasswordHash = parseAdminPasswordHash(encodedAdminPasswordHash);
 const DEFAULT_PACK_NAME = process.env.DEFAULT_PACK_NAME || 'Mezuu Sticker';
-const AUTH_DIR = process.env.AUTH_DIR || './auth_info';
-const TMP_DIR = process.env.TMP_DIR || './tmp';
+const AUTH_DIR = path.resolve(process.cwd(), process.env.AUTH_DIR || './auth_info');
+const TMP_DIR = path.resolve(process.cwd(), process.env.TMP_DIR || './tmp');
 const CORS_ORIGIN = process.env.CORS_ORIGIN;
 if (!CORS_ORIGIN?.trim()) {
   throw new Error('CORS_ORIGIN environment variable is required.');

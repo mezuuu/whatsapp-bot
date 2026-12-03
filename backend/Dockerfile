@@ -16,8 +16,10 @@ RUN npm install --omit=dev
 # Copy application source
 COPY --chown=node:node . .
 
-# Ensure writable runtime directories exist for user node (UID 1000)
-RUN mkdir -p /app/auth_info /app/tmp && chown -R node:node /app/auth_info /app/tmp
+# Ensure the non-root runtime user (UID 1000) owns the app and writable data directories.
+RUN mkdir -p /app/auth_info /app/tmp \
+    && chown -R node:node /app \
+    && chmod 775 /app/auth_info /app/tmp
 
 USER node
 
