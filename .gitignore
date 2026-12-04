@@ -4,6 +4,7 @@ backend/auth_info/
 backend/tmp/
 frontend/node_modules/
 frontend/dist/
+.vscode/settings.json
 .env
 backend/.env
 frontend/.env
