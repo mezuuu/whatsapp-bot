@@ -8,7 +8,7 @@ import webpmux from 'node-webpmux';
 const execFileAsync = promisify(execFile);
 
 const FIXED_AUTHOR = 'Mezuu.dev';
-const MAX_VIDEO_SECONDS = 8;
+const MAX_VIDEO_SECONDS = 10;
 const MAX_WEBP_BYTES = 950 * 1024;
 
 /**
@@ -20,8 +20,7 @@ function createStickerExifBuffer(packName) {
   const metadata = {
     'sticker-pack-id': `mezuu.dev.${randomUUID()}`,
     'sticker-pack-name': packName,
-    'sticker-pack-publisher': FIXED_AUTHOR,
-    emojis: ['🎨']
+    'sticker-pack-publisher': FIXED_AUTHOR
   };
 
   const exifAttr = Buffer.from([
@@ -132,7 +131,8 @@ export async function convertVideoToSticker(videoBuffer, packName, tmpDir) {
 
     // Try standard quality first; step down if output exceeds WhatsApp's sticker byte budget.
     const profiles = [
-      { fps: 12, quality: 50, maxSeconds: MAX_VIDEO_SECONDS },
+      { fps: 15, quality: 50, maxSeconds: MAX_VIDEO_SECONDS },
+      { fps: 12, quality: 35, maxSeconds: MAX_VIDEO_SECONDS },
       { fps: 10, quality: 35, maxSeconds: 6 },
       { fps: 8, quality: 22, maxSeconds: 5 }
     ];
