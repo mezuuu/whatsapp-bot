@@ -161,7 +161,7 @@ export default function App() {
     <div className="studio-shell">
       <header className="masthead">
         <div className="masthead-title">
-          <span className="brand-tag">MEZUU.DEV / STICKER STUDIO</span>
+          <span className="brand-tag">Whatsapp Sticker Studio</span>
           <h1>WhatsApp Sticker Bot</h1>
         </div>
         <div className="masthead-right">

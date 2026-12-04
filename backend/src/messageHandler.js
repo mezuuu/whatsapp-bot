@@ -23,7 +23,7 @@ function buildUsageGuide(defaultPackName) {
     '',
     `Default Pack: *${defaultPackName}*`,
     'Author Watermark: *Mezuu.dev*',
-    '_Catatan: Di grup, wajib tag nomor bot sebelum `/` (contoh: `@bot /s`). Durasi video maks ~8 detik._'
+    '_Catatan: Di grup, wajib tag nomor bot sebelum `/` (contoh: `@bot /s`). Durasi video maks ~10 detik._'
   ].join('\n');
 }
 
@@ -302,7 +302,7 @@ export function createMessageHandler({
       log(`Gagal memproses sticker untuk ${jid}: ${err.message}`, 'error');
       await sendTextAndTrack(
         jid,
-        'Maaf, gagal memproses media menjadi sticker. Pastikan file gambar/video valid dan berdurasi singkat (maks ~8 detik).',
+        'Maaf, gagal memproses media menjadi sticker. Pastikan file gambar/video valid dan berdurasi singkat (maks ~10 detik).',
         msg
       ).catch(() => {});
     }
