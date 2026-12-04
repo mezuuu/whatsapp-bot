@@ -99,14 +99,14 @@ export async function convertImageToSticker(imageBuffer, packName, tmpDir) {
  * Encodes a video file into an animated WebP sticker within WhatsApp's size limits.
  * @param {string} inputPath
  * @param {string} outputPath
- * @param {{ fps: number, quality: number, maxSeconds: number }} opts
+ * @param {{ fps: number, quality: number, maxSeconds: number, resolution: number }} opts
  */
-async function encodeAnimatedWebp(inputPath, outputPath, { fps, quality, maxSeconds }) {
+async function encodeAnimatedWebp(inputPath, outputPath, { fps, quality, maxSeconds, resolution }) {
   await execFileAsync('ffmpeg', [
     '-y',
     '-i', inputPath,
     '-t', String(maxSeconds),
-    '-vf', `fps=${fps},scale=512:512:force_original_aspect_ratio=decrease,setsar=1`,
+    '-vf', `fps=${fps},scale=${resolution}:${resolution}:force_original_aspect_ratio=decrease,setsar=1`,
     '-vcodec', 'libwebp',
     '-loop', '0',
     '-an',
@@ -129,24 +129,30 @@ export async function convertVideoToSticker(videoBuffer, packName, tmpDir) {
   return withTempFiles(tmpDir, 'mp4', 'webp', async ({ inputPath, outputPath }) => {
     await fs.writeFile(inputPath, videoBuffer);
 
-    // Try standard quality first; step down if output exceeds WhatsApp's sticker byte budget.
+    // Keep 30 FPS first and reduce resolution before lowering the frame rate.
     const profiles = [
-      { fps: 15, quality: 50, maxSeconds: MAX_VIDEO_SECONDS },
-      { fps: 12, quality: 35, maxSeconds: MAX_VIDEO_SECONDS },
-      { fps: 10, quality: 35, maxSeconds: 6 },
-      { fps: 8, quality: 22, maxSeconds: 5 }
+      { fps: 30, quality: 50, maxSeconds: MAX_VIDEO_SECONDS, resolution: 512 },
+      { fps: 30, quality: 50, maxSeconds: MAX_VIDEO_SECONDS, resolution: 480 },
+      { fps: 30, quality: 50, maxSeconds: MAX_VIDEO_SECONDS, resolution: 448 },
+      { fps: 30, quality: 50, maxSeconds: MAX_VIDEO_SECONDS, resolution: 416 },
+      { fps: 24, quality: 50, maxSeconds: MAX_VIDEO_SECONDS, resolution: 416 },
+      { fps: 20, quality: 50, maxSeconds: MAX_VIDEO_SECONDS, resolution: 416 },
+      { fps: 15, quality: 50, maxSeconds: MAX_VIDEO_SECONDS, resolution: 416 },
+      { fps: 12, quality: 35, maxSeconds: MAX_VIDEO_SECONDS, resolution: 416 },
+      { fps: 10, quality: 35, maxSeconds: 6, resolution: 416 },
+      { fps: 8, quality: 22, maxSeconds: 5, resolution: 384 }
     ];
 
-    let rawWebp = null;
     for (const profile of profiles) {
       await encodeAnimatedWebp(inputPath, outputPath, profile);
-      rawWebp = await fs.readFile(outputPath);
-      if (rawWebp.length <= MAX_WEBP_BYTES) {
-        break;
+      const rawWebp = await fs.readFile(outputPath);
+      const stickerWebp = await addStickerExif(rawWebp, packName);
+      if (stickerWebp.length <= MAX_WEBP_BYTES) {
+        return stickerWebp;
       }
     }
 
-    return addStickerExif(rawWebp, packName);
+    throw new Error('Unable to encode video sticker within WhatsApp size limit');
   });
 }
 
