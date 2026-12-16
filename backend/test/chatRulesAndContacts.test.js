@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { AiConversationMemory } from '../src/aiMemory.js';
-import { detectRoughGenZTone, generateAiReply } from '../src/aiService.js';
+import {
+  detectBrainrotContext,
+  detectJomokContext,
+  detectRoughGenZTone,
+  generateAiReply
+} from '../src/aiService.js';
 import { GroupContactStore, parseAiDirectives } from '../src/groupContacts.js';
 import { createMessageHandler } from '../src/messageHandler.js';
 
@@ -280,8 +285,18 @@ test('Gen Z rough tone detection triggers only on rough user input and normalize
   assert.equal(parsed.mentionAll, true);
 });
 
-test('Persona prompt mirrors user register, limits slang, includes jomok meme lore, and accepts admin style notes', async () => {
-  let captured = '';
+test('Persona prompt gates Brainrot & Jomok modes strictly by user context and enforces formatting', async () => {
+  assert.equal(detectBrainrotContext('halo bang apa kabar'), false);
+  assert.equal(detectJomokContext('halo bang apa kabar'), false);
+  assert.equal(detectBrainrotContext('hush hush hush bang'), true);
+  assert.equal(detectBrainrotContext('67'), true);
+  assert.equal(detectJomokContext('kitab rongawi sama reza yahuditore gimana nih suki'), true);
+  assert.equal(detectJomokContext('mas anton sama umi ladesh lagi di ngawi'), true);
+
+  let normalPrompt = '';
+  let brainrotPrompt = '';
+  let jomokPrompt = '';
+
   await generateAiReply({
     prompt: 'halo, jelasin promise di js dong',
     env: {
@@ -291,15 +306,42 @@ test('Persona prompt mirrors user register, limits slang, includes jomok meme lo
     },
     callers: {
       async gemini({ systemPrompt }) {
-        captured = systemPrompt;
+        normalPrompt = systemPrompt;
         return 'ok';
       }
     }
   });
-  assert.match(captured, /Cerminkan user/);
-  assert.match(captured, /maksimal 1-2 istilah/);
-  assert.match(captured, /jomok/i);
-  assert.match(captured, /Catatan gaya tambahan dari admin:\] Hindari kata X/);
+  assert.match(normalPrompt, /Cerminkan frekuensi user/);
+  assert.match(normalPrompt, /DILARANG pakai \*tebal\* atau _miring_/);
+  assert.equal(normalPrompt.includes('Mode Brainrot AKTIF'), false);
+  assert.equal(normalPrompt.includes('Mode Meme Jomok AKTIF'), false);
+  assert.match(normalPrompt, /Catatan gaya tambahan dari admin:\] Hindari kata X/);
+
+  await generateAiReply({
+    prompt: 'bang hush hush hush 67',
+    env: { GEMINI_API_KEYS: 'k1', AI_FALLBACK_ORDER: 'gemini' },
+    callers: {
+      async gemini({ systemPrompt }) {
+        brainrotPrompt = systemPrompt;
+        return 'ok';
+      }
+    }
+  });
+  assert.equal(brainrotPrompt.includes('Mode Brainrot AKTIF'), true);
+  assert.equal(brainrotPrompt.includes('Mode Meme Jomok AKTIF'), false);
+
+  await generateAiReply({
+    prompt: 'mas rusdi lagi baca kitab rongawi bareng umi ladesh suki',
+    env: { GEMINI_API_KEYS: 'k1', AI_FALLBACK_ORDER: 'gemini' },
+    callers: {
+      async gemini({ systemPrompt }) {
+        jomokPrompt = systemPrompt;
+        return 'ok';
+      }
+    }
+  });
+  assert.equal(jomokPrompt.includes('Mode Meme Jomok AKTIF'), true);
+  assert.equal(jomokPrompt.includes('Mode Brainrot AKTIF'), false);
 });
 
 test('Multi-key backup tries all keys on the fastest primary model before falling back to slower models', async () => {
