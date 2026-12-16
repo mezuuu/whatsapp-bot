@@ -57,10 +57,11 @@ function normalizeWhatsAppMarkdown(text) {
   return String(text || '').replace(/\*\*([^*\n]+?)\*\*/g, '*$1*');
 }
 
-const REQUEST_TIMEOUT_MS = 8_500;
+const REQUEST_TIMEOUT_MS = 6_500;
 const DEFAULT_EFFORT = 'minimal';
 const DEFAULT_MAX_TOKENS = 512;
-const UNHEALTHY_COOLDOWN_MS = 60 * 1000;
+const DEFAULT_MAX_ATTEMPTS_PER_PROVIDER = 3;
+const UNHEALTHY_COOLDOWN_MS = 90 * 1000;
 
 // In-memory cooldown tracker so overloaded/timed-out models are skipped instantly for 3 min.
 const modelCooldownUntil = new Map();
@@ -785,7 +786,15 @@ export async function generateAiReply({
     log(`${missingReason}, dialihkan ke backup AI...`, 'warn');
   }
 
-  // Build ordered attempt plan: healthy targets first, cooled-down targets last as safety net.
+  const maxAttemptsPerProvider = (() => {
+    const parsed = Number(env.AI_MAX_ATTEMPTS_PER_PROVIDER);
+    return Number.isFinite(parsed) && parsed >= 1
+      ? Math.floor(parsed)
+      : DEFAULT_MAX_ATTEMPTS_PER_PROVIDER;
+  })();
+
+  // Build ordered attempt plan: healthy targets first, cooled-down targets last, capped per provider
+  // so dead/slow providers fail over swiftly to backup providers like DeepSeek.
   const healthyAttempts = [];
   const cooledAttempts = [];
   for (const providerCfg of activeCandidates) {
@@ -798,15 +807,24 @@ export async function generateAiReply({
       ...((!isRequested || !requestedModel ? providerCfg.fallbackModels : []) || [])
     ].filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
 
+    const providerHealthy = [];
+    const providerCooled = [];
     for (const model of modelCandidates) {
       for (let i = 0; i < providerCfg.keys.length; i++) {
         const entry = { providerCfg, keyIndex: i, apiKey: providerCfg.keys[i], model };
         if (isCoolingDown(providerCfg.id, i, model)) {
-          cooledAttempts.push(entry);
+          providerCooled.push(entry);
         } else {
-          healthyAttempts.push(entry);
+          providerHealthy.push(entry);
         }
       }
+    }
+
+    healthyAttempts.push(...providerHealthy.slice(0, maxAttemptsPerProvider));
+    if (providerHealthy.length < maxAttemptsPerProvider) {
+      cooledAttempts.push(
+        ...providerCooled.slice(0, maxAttemptsPerProvider - providerHealthy.length)
+      );
     }
   }
 

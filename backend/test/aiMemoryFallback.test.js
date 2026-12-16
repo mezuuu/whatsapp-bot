@@ -154,3 +154,38 @@ test('cooldown skips transiently overloaded models on subsequent requests and su
   assert.equal(fallbackRes.requestedUnconfigured, true);
   assert.equal(fallbackRes.provider, 'gemini');
 });
+
+test('maxAttemptsPerProvider caps slow Gemini retries so DeepSeek fallback executes quickly', async () => {
+  resetAiCooldowns();
+  const calls = [];
+  const res = await generateAiReply({
+    prompt: 'cepat fallback',
+    env: {
+      GEMINI_API_KEYS: 'k1,k2,k3,k4',
+      GEMINI_DEFAULT_MODEL: 'gemini-3.1-flash-lite',
+      GEMINI_FALLBACK_MODELS: 'gemini-3.5-flash-lite,gemini-3.5-flash',
+      DEEPSEEK_API_KEYS: 'ds1',
+      DEEPSEEK_DEFAULT_MODEL: 'deepseek-v4.1-flash-fast',
+      AI_FALLBACK_ORDER: 'gemini,deepseek',
+      AI_MAX_ATTEMPTS_PER_PROVIDER: '2'
+    },
+    callers: {
+      async gemini({ apiKey, model }) {
+        calls.push(`gemini:${apiKey}:${model}`);
+        throw new Error('Timeout');
+      },
+      async openai({ providerId, model }) {
+        calls.push(`${providerId}:${model}`);
+        return 'Cepat via DeepSeek!';
+      }
+    }
+  });
+
+  assert.equal(res.provider, 'deepseek');
+  assert.equal(res.text, 'Cepat via DeepSeek!');
+  assert.deepEqual(calls, [
+    'gemini:k1:gemini-3.1-flash-lite',
+    'gemini:k2:gemini-3.1-flash-lite',
+    'deepseek:deepseek-v4.1-flash-fast'
+  ]);
+});

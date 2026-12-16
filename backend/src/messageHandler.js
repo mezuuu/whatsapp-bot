@@ -381,7 +381,17 @@ export function createMessageHandler({
 
   async function sendTextAndTrack(jid, text, quoted, { mentions = [], isAiReply = false } = {}) {
     const payload = mentions.length > 0 ? { text, mentions } : { text };
-    const sent = await sock.sendMessage(jid, payload, quoted ? { quoted } : undefined);
+    let sent;
+    try {
+      sent = await sock.sendMessage(jid, payload, quoted ? { quoted } : undefined);
+    } catch (err) {
+      if (quoted) {
+        log(`Kirim pesan quoted gagal (${err.message}), ulang tanpa quoted...`, 'warn');
+        sent = await sock.sendMessage(jid, payload);
+      } else {
+        throw err;
+      }
+    }
     const sentId = sent?.key?.id;
     trackBoundedId(sentMessageIds, sentId, 500);
     if (isAiReply && sentId) {
