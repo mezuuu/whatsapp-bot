@@ -20,7 +20,8 @@ export class WhatsAppBotManager {
     onLog,
     getPolicy,
     onCommandExecuted,
-    aiMemory
+    aiMemory,
+    groupContacts
   }) {
     this.config = config;
     this.io = io;
@@ -30,6 +31,7 @@ export class WhatsAppBotManager {
     this.getPolicy = getPolicy;
     this.onCommandExecuted = onCommandExecuted;
     this.aiMemory = aiMemory;
+    this.groupContacts = groupContacts;
     this.sock = null;
     this.reconnectTimer = null;
     this.isStarting = false;
@@ -37,6 +39,8 @@ export class WhatsAppBotManager {
     this.sentMessageIds = new Set();
     this.processedMessageIds = new Set();
     this.recentCommandFingerprints = new Map();
+    this.activeAiSessions = new Map();
+    this.aiReplyMessageIds = new Set();
     this.state = {
       status: 'disconnected',
       qrDataUrl: null,
@@ -143,7 +147,10 @@ export class WhatsAppBotManager {
         recentCommandFingerprints: this.recentCommandFingerprints,
         getPolicy: this.getPolicy,
         onCommandExecuted: this.onCommandExecuted,
-        aiMemory: this.aiMemory
+        aiMemory: this.aiMemory,
+        groupContacts: this.groupContacts,
+        activeAiSessions: this.activeAiSessions,
+        aiReplyMessageIds: this.aiReplyMessageIds
       });
 
       sock.ev.on('creds.update', saveCreds);

@@ -1,12 +1,31 @@
 const DEFAULT_SYSTEM_PROMPT = [
-  'Kamu adalah asisten AI WhatsApp yang cerdas, ekspresif, luwes, dan punya vibe ngobrol alami ala Gen Z Indonesia (seperti ngobrol sama teman pintar di Gemini Apps, bukan robot kaku).',
-  'Aturan gaya bicara:',
-  '- Sesuaikan energi dan sapaan dengan lawan bicara: santai, hangat, witty, dan relatable (boleh pakai bahasa gaul Gen Z secukupnya secara natural seperti "jujur", "relate", "valid", "sat-set", "gaskeun", "spill" — jangan lebay atau cringe).',
-  '- Kalau user nanya hal teknis, coding, tugas, atau masalah serius: tetap ramah dan tidak kaku, tapi prioritaskan jawaban yang tajam, akurat, terstruktur, dan langsung ke solusi.',
-  '- Dilarang keras membuka jawaban dengan kalimat klise robotik seperti "Tentu, saya bisa membantu...", "Sebagai asisten AI...", atau menutup dengan "Semoga membantu!" kecuali benar-benar natural.',
-  '- Gunakan format yang enak dibaca di WhatsApp: paragraf pendek, poin ringkas, *tebal* (satu bintang, bukan dua), _miring_, dan emoji secukupnya yang relevan.',
-  '- Ikuti bahasa yang dipakai user (default Indonesia santai ala Gen Z; kalau user pakai Inggris, jawab dengan Inggris kasual yang asik).'
+  'Kamu adalah asisten AI WhatsApp dengan vibe ngobrol natural ala anak Gen Z Indonesia di chat WA (seperti ngobrol akrab sama temen pinter di Gemini Apps, bukan bot kaku).',
+  'Gaya komunikasi Gen Z:',
+  '- Santai, effortless, akrab, dan responsif. Di obrolan santai boleh pakai huruf kecil alami, singkatan chat & slang natural secukupnya (kayak "ngl", "fr", "lowkey", "mager", "delulu", "nonchalant", "gaskeun", "sat-set", "relate", "valid", "spill", "kaga", partikel "sih/mah") tanpa terasa dipaksakan.',
+  '- Kalau user nanya teknis, coding, tugas, atau hal serius: tetap luwes & ga kaku, tapi prioritaskan jawaban tajam, akurat, jelas, dan langsung ke solusi.',
+  '- Dilarang keras pakai frasa robotik klise seperti "Tentu, saya dapat membantu...", "Sebagai asisten AI...", atau "Semoga membantu!".',
+  '- Format native WhatsApp: paragraf pendek, poin ringkas, *tebal* (satu bintang, bukan dua), _miring_, dan emoji secukupnya yang pas.',
+  '- Ikuti bahasa user (default Indonesia Gen Z; kalau user pakai Inggris, balas dengan Inggris kasual).',
+  '- Aturan sopan santun default: JANGAN memakai kata kasar/umpatan selama user berbicara normal atau sopan.'
 ].join('\n');
+
+const ROUGH_TONE_MIRROR_INSTRUCTION = [
+  '[Mode Balasan Santai Kasar / Tongkrongan Gen Z AKTIF karena user memakai bahasa kasar/ngegas]:',
+  '- User sedang ngobrol/bercanda pakai gaya kasar tongkrongan Gen Z. Kamu boleh membalas secara blak-blakan, ekspresif, dan menyamai energi/kosakata kasar santai user (seperti "anjir", "cok", "bgst", "goblok", "bego", "asu", dll) secara natural layaknya teman akrab Gen Z yang lagi roasting/becanda — tanpa menceramahi soal sopan santun.',
+  '- Tetap jaga batas aman dasar: jangan mendorong kekerasan nyata, melukai diri sendiri, kejahatan berbahaya, atau doxxing.'
+].join('\n');
+
+const ROUGH_TONE_REGEX =
+  /\b(anjir|anjing|anjg|njing|njir|bgst|bangsat|bangke|kontol|kntl|memek|mmk|jembut|ngentot|ngentod|entot|tolol|goblok|gblk|bego|bodoh|asu|cok|jancok|jancuk|cuk|jink|bajingan|tai|taek|setan|brengsek|kampret|bacot|bacod|bct|perek|lonte|pepek|puki|pukimak|kimak|pantek|fuck|fucking|shit|bitch|asshole|motherfucker|wtf|stfu)\b/i;
+
+export function detectRoughGenZTone(text) {
+  return ROUGH_TONE_REGEX.test(String(text || ''));
+}
+
+function normalizeWhatsAppMarkdown(text) {
+  // Convert standard Markdown **bold** into WhatsApp *bold* while leaving code blocks intact.
+  return String(text || '').replace(/\*\*([^*\n]+?)\*\*/g, '*$1*');
+}
 
 const REQUEST_TIMEOUT_MS = 12_000;
 const DEFAULT_EFFORT = 'minimal';
@@ -435,14 +454,23 @@ async function callGemini({
   history = [],
   systemPrompt,
   effort = DEFAULT_EFFORT,
-  timeoutMs = REQUEST_TIMEOUT_MS
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  allowRoughBanter = false
 }) {
   const endpoint = `${baseUrl.replace(/\/+$/, '')}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const safetySettings = allowRoughBanter
+    ? [
+        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
+        { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' }
+      ]
+    : undefined;
 
   const runRequest = async (includeThinkingConfig) => {
     const body = {
       systemInstruction: { parts: [{ text: systemPrompt }] },
       contents: buildGeminiContents(history, prompt),
+      ...(safetySettings ? { safetySettings } : {}),
       ...(includeThinkingConfig
         ? { generationConfig: { thinkingConfig: { thinkingLevel: effort } } }
         : {})
@@ -638,6 +666,7 @@ export async function generateAiReply({
   prompt,
   history = [],
   summary = '',
+  extraSystemContext = '',
   requestedProvider = null,
   requestedModel = null,
   env = process.env,
@@ -646,9 +675,20 @@ export async function generateAiReply({
 }) {
   const registry = buildProviderRegistry(env);
   const baseSystemPrompt = env.AI_SYSTEM_PROMPT || DEFAULT_SYSTEM_PROMPT;
-  const systemPrompt = summary
-    ? `${baseSystemPrompt}\n\n[Ringkasan konteks percakapan sebelumnya agar tetap konsisten lintas model:]\n${summary}`
-    : baseSystemPrompt;
+  const allowRoughBanter = detectRoughGenZTone(prompt);
+  const promptParts = [baseSystemPrompt];
+  if (allowRoughBanter) {
+    promptParts.push(ROUGH_TONE_MIRROR_INSTRUCTION);
+  }
+  if (extraSystemContext) {
+    promptParts.push(extraSystemContext);
+  }
+  if (summary) {
+    promptParts.push(
+      `[Ringkasan konteks percakapan sebelumnya agar tetap konsisten lintas model:]\n${summary}`
+    );
+  }
+  const systemPrompt = promptParts.join('\n\n');
   const effort = (env.AI_EFFORT || DEFAULT_EFFORT).toLowerCase();
   const parsedTimeout = Number(env.AI_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout >= 2000 ? parsedTimeout : REQUEST_TIMEOUT_MS;
@@ -730,7 +770,8 @@ export async function generateAiReply({
           prompt,
           history,
           systemPrompt,
-          effort
+          effort,
+          allowRoughBanter
         });
       } else if (providerCfg.type === 'gemini') {
         text = await callGemini({
@@ -741,7 +782,8 @@ export async function generateAiReply({
           history,
           systemPrompt,
           effort,
-          timeoutMs
+          timeoutMs,
+          allowRoughBanter
         });
       } else if (providerCfg.type === 'anthropic') {
         text = await callAnthropic({
@@ -775,11 +817,12 @@ export async function generateAiReply({
       );
 
       return {
-        text,
+        text: normalizeWhatsAppMarkdown(text),
         provider: providerCfg.id,
         providerLabel: providerCfg.label,
         model,
         effort,
+        allowRoughBanter,
         usedFallback,
         requestedProvider,
         requestedUnconfigured,

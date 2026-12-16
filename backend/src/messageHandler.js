@@ -5,6 +5,7 @@ import {
   getConfiguredAiProviders,
   parseAiCommand
 } from './aiService.js';
+import { parseAiDirectives } from './groupContacts.js';
 import {
   convertImageToSticker,
   convertVideoToSticker,
@@ -15,6 +16,12 @@ import { sendNativeSoundSticker } from './soundSticker.js';
 const COMMAND_REGEX = /^\/(sa|s)(?:\.(.*))?$/i;
 const DUPLICATE_COMMAND_WINDOW_MS = 10_000;
 const MAX_RECENT_COMMAND_FINGERPRINTS = 1000;
+const DEFAULT_AI_SESSION_TIMEOUT_MS = 3 * 60 * 1000;
+const MENTION_ALL_COOLDOWN_MS = 60_000;
+const GROUP_META_CACHE_TTL_MS = 60_000;
+const MAX_ACTIVE_AI_SESSIONS = 1000;
+const MAX_AI_REPLY_IDS = 500;
+const MAX_CONTACTS_IN_PROMPT = 50;
 
 function buildUsageGuide(defaultPackName) {
   return [
@@ -26,14 +33,15 @@ function buildUsageGuide(defaultPackName) {
     '• `/sa` — Buat *Sound Sticker* (sticker video dengan audio)',
     '• `/sa.NamaSticker` — Buat *Sound Sticker* dengan nama pack kustom',
     '',
-    '*2. Fitur Chatbot AI:*',
-    '• `/ai <pertanyaan>` — Tanya AI (otomatis fallback ke backup jika kuota habis)',
-    '• `/ai.gemini <pertanyaan>` — Gunakan provider spesifik (model auto)',
-    '• `/ai.gemini neon <pertanyaan>` — Pilih model spesifik dari provider',
-    '• Provider: `gemini`, `gpt`, `claude`, `deepseek`, `grok`, `kimi`, `openrouter`',
+    '*2. Fitur Chatbot AI (Aktif 3 Menit):*',
+    '• `/ai <pertanyaan>` — Tanya AI (otomatis fallback & ingat konteks)',
+    '• Di chat pribadi: cukup `/ai` sekali, lanjut chat biasa selama 3 menit (timeout jika diam > 3 menit)',
+    '• Di grup: tag `@bot /ai <pesan>` sekali, lalu cukup *reply* chat AI dalam 3 menit untuk lanjut ngobrol',
+    '• `/ai.deepseek <pertanyaan>` / `/ai.gemini <pertanyaan>` — Pilih provider spesifik',
+    '• `/ai reset` — Reset memori konteks chat | `/ai stop` — Akhiri sesi AI aktif',
     '',
     `Default Pack: *${defaultPackName}* | Author: *Mezuu.dev*`,
-    '_Catatan: Di grup, wajib tag nomor bot sebelum `/` (contoh: `@bot /s` atau `@bot /ai halo`)._'
+    '_Catatan: Perintah lain seperti `/s` atau `/sa` tetap berjalan normal tanpa mematikan sesi AI 3 menit._'
   ].join('\n');
 }
 
@@ -44,18 +52,14 @@ function buildAiGuide() {
     : '• _Belum ada API key AI yang dikonfigurasi di backend._';
 
   return [
-    '*Panduan Fitur AI Chatbot (Effort: Low)*',
+    '*Panduan Fitur AI Chatbot (Gen Z Adaptive)*',
     '',
-    '• `/ai <pertanyaan>` — Auto provider + backup fallback',
-    '• `/ai.gemini <pertanyaan>` — Provider spesifik (model terbaru)',
-    '• `/ai.gemini <model> <pertanyaan>` — Pilih model spesifik:',
-    '  - Gemini: `hydrogen`, `neon`, `argon`, `carbon`, `flash`, `pro`, `lite`',
-    '  - GPT: `astra`, `sol`, `terra`, `luna`, `pro`, `flash`',
-    '  - Claude: `fable`, `opus`, `sonnet`, `haiku`',
-    '  - DeepSeek: `flash`, `pro`, `v4`, `r1`',
-    '  - Grok: `4.7`, `4.5`, `4.3`, `4.20`, `mini`, `fast`',
-    '  - Kimi: `pro`, `highspeed`, `k3`, `k2`',
-    '• `/ai.<provider>:<model-eksak> <pertanyaan>` — Pakai ID model eksak',
+    '• `/ai <pertanyaan>` — Auto provider + backup fallback (sesi aktif 3 menit)',
+    '• Di grup: setelah `@bot /ai`, cukup *reply* balasan bot dalam 3 menit untuk lanjut',
+    '• Di chat pribadi: setelah `/ai`, langsung kirim pesan biasa dalam 3 menit',
+    '• Kenalkan member grup dengan mention (`@nama`) agar bot menyimpan kontaknya & bisa memanggilnya lagi',
+    '• `/ai reset` — Hapus memori konteks | `/ai stop` — Akhiri sesi 3 menit',
+    '• `/ai.deepseek <pertanyaan>` / `/ai.gemini <pertanyaan>` — Pilih provider spesifik',
     '',
     '*Provider Aktif di Server:*',
     activeText
@@ -174,10 +178,19 @@ export function createMessageHandler({
   recentCommandFingerprints,
   getPolicy,
   onCommandExecuted,
-  aiMemory
+  aiMemory,
+  groupContacts,
+  activeAiSessions = new Map(),
+  aiReplyMessageIds = new Set(),
+  aiSessionTimeoutMs = DEFAULT_AI_SESSION_TIMEOUT_MS,
+  mentionAllCooldownMs = MENTION_ALL_COOLDOWN_MS,
+  aiReplyFn = generateAiReply,
+  nowFn = () => Date.now()
 }) {
   const { tmpDir, defaultPackName } = config;
   const guideText = buildUsageGuide(defaultPackName);
+  const groupMetaCache = new Map();
+  const mentionAllLastAt = new Map();
 
   function trackBoundedId(set, id, max = 500) {
     if (!id) return;
@@ -188,8 +201,87 @@ export function createMessageHandler({
     set.add(id);
   }
 
+  function getBotUserIds() {
+    return [
+      jidDecode(sock.user?.id)?.user,
+      jidDecode(sock.user?.lid)?.user
+    ].filter(Boolean);
+  }
+
+  function setActiveAiSession(sessionKey, data) {
+    if (!activeAiSessions.has(sessionKey) && activeAiSessions.size >= MAX_ACTIVE_AI_SESSIONS) {
+      const oldest = activeAiSessions.keys().next().value;
+      activeAiSessions.delete(oldest);
+    }
+    activeAiSessions.delete(sessionKey);
+    activeAiSessions.set(sessionKey, data);
+  }
+
+  function getValidActiveAiSession(sessionKey, now) {
+    const sess = activeAiSessions.get(sessionKey);
+    if (!sess) return null;
+    if (now - sess.lastAiAt > aiSessionTimeoutMs) {
+      activeAiSessions.delete(sessionKey);
+      return null;
+    }
+    return sess;
+  }
+
+  async function getGroupParticipantJids(groupJid) {
+    const now = nowFn();
+    const cached = groupMetaCache.get(groupJid);
+    if (cached && now - cached.fetchedAt < GROUP_META_CACHE_TTL_MS) {
+      return cached.participants;
+    }
+    if (typeof sock.groupMetadata !== 'function') {
+      return [];
+    }
+    try {
+      const meta = await sock.groupMetadata(groupJid);
+      const list = Array.isArray(meta?.participants)
+        ? meta.participants.map((p) => p?.id).filter(Boolean)
+        : [];
+      if (groupMetaCache.size >= 200) {
+        groupMetaCache.delete(groupMetaCache.keys().next().value);
+      }
+      groupMetaCache.set(groupJid, { participants: list, fetchedAt: now });
+      return list;
+    } catch (err) {
+      log(`Gagal membaca metadata grup ${groupJid}: ${err.message}`, 'warn');
+      return [];
+    }
+  }
+
+  function buildGroupAiContext({ knownContacts, mentionedInMessage }) {
+    const lines = [
+      '[Konteks Grup WhatsApp & Hak Akses Mention]:',
+      '- Jika user memperkenalkan seseorang yang di-mention di pesan ini (nama/panggilan/ciri), simpan kontaknya dengan menyertakan tag tak terlihat di akhir balasan: [[SAVE_CONTACT:jid=JID_ASLI|name=NAMA|note=INFO_SINGKAT]]',
+      '- Jika kamu perlu memanggil/mention anggota grup yang sudah dikenal di daftar kontak atau pesan ini, tulis [[MENTION:JID_ASLI]] di posisi yang sesuai.',
+      '- Jika user meminta mention/tag semua anggota grup ("tag all", "mention all", "panggil semua"), sertakan [[MENTION_ALL]] di akhir balasan.'
+    ];
+
+    if (mentionedInMessage.length > 0) {
+      const desc = mentionedInMessage
+        .map((j) => `@${jidDecode(j)?.user || j.split('@')[0]} (jid: ${j})`)
+        .join(', ');
+      lines.push(`- Orang yang di-mention di pesan user barusan: ${desc}`);
+    }
+
+    if (knownContacts.length > 0) {
+      const list = knownContacts
+        .slice(-MAX_CONTACTS_IN_PROMPT)
+        .map((c) => `  * ${c.name} (jid: ${c.jid})${c.note ? ` — ${c.note}` : ''}`)
+        .join('\n');
+      lines.push(`- Daftar kontak grup yang sudah kamu kenal:\n${list}`);
+    } else {
+      lines.push('- Belum ada kontak grup yang tersimpan. Kalau user mengenalkan seseorang dengan mention, simpan dengan [[SAVE_CONTACT:...]].');
+    }
+
+    return lines.join('\n');
+  }
+
   function isRecentDuplicate(fingerprint, receivedAt) {
-    const now = Date.now();
+    const now = nowFn();
     for (const [key, timestamp] of recentCommandFingerprints) {
       if (now - timestamp > DUPLICATE_COMMAND_WINDOW_MS) {
         recentCommandFingerprints.delete(key);
@@ -212,14 +304,19 @@ export function createMessageHandler({
     return false;
   }
 
-  async function sendTextAndTrack(jid, text, quoted) {
-    const sent = await sock.sendMessage(jid, { text }, quoted ? { quoted } : undefined);
-    trackBoundedId(sentMessageIds, sent?.key?.id, 500);
+  async function sendTextAndTrack(jid, text, quoted, { mentions = [], isAiReply = false } = {}) {
+    const payload = mentions.length > 0 ? { text, mentions } : { text };
+    const sent = await sock.sendMessage(jid, payload, quoted ? { quoted } : undefined);
+    const sentId = sent?.key?.id;
+    trackBoundedId(sentMessageIds, sentId, 500);
+    if (isAiReply && sentId) {
+      trackBoundedId(aiReplyMessageIds, sentId, MAX_AI_REPLY_IDS);
+    }
     return sent;
   }
 
   return async function handleIncomingMessage(msg) {
-    const receivedAt = Date.now();
+    const receivedAt = nowFn();
     const jid = msg.key?.remoteJid;
     if (!jid || jid === 'status@broadcast') return;
 
@@ -234,11 +331,49 @@ export function createMessageHandler({
     if (!normalized) return;
 
     const rawText = extractTextOrCaption(normalized);
-    const commandText = extractCommandText(rawText, normalized, jid, sock.user);
+    const isGroup = isJidGroup(jid);
+    const sender = isGroup ? (msg.key?.participant || jid) : jid;
+    const senderUser = jidDecode(sender)?.user || sender;
+    const sessionKey = isGroup ? `${jid}::${senderUser}` : jid;
+    const contextInfo = extractContextInfo(normalized);
+    const botIds = getBotUserIds();
 
-    // Ignore private chats without "/" and group chats without "@bot /..."
-    if (!commandText) {
-      return;
+    const explicitCommandText = extractCommandText(rawText, normalized, jid, sock.user);
+    let aiParsed = explicitCommandText ? parseAiCommand(explicitCommandText) : null;
+    let isStickyContinuation = false;
+    let commandText = explicitCommandText;
+
+    if (!explicitCommandText) {
+      // Never route any slash command to AI (prevents token waste while keeping AI session intact).
+      if (!rawText || rawText.trim().startsWith('/')) {
+        return;
+      }
+
+      const activeSession = getValidActiveAiSession(sessionKey, receivedAt);
+      if (!activeSession) {
+        return;
+      }
+
+      if (isGroup) {
+        const quotedId = contextInfo?.stanzaId;
+        const quotedParticipantUser = jidDecode(contextInfo?.participant)?.user;
+        const repliedToBotAi = Boolean(
+          (quotedId && aiReplyMessageIds.has(quotedId)) ||
+            (quotedParticipantUser && botIds.includes(quotedParticipantUser))
+        );
+        if (!repliedToBotAi) {
+          return;
+        }
+      }
+
+      aiParsed = {
+        provider: activeSession.preferredProvider || null,
+        rawProvider: null,
+        model: null,
+        prompt: rawText.trim()
+      };
+      isStickyContinuation = true;
+      commandText = rawText.trim();
     }
 
     const policy = typeof getPolicy === 'function' ? await getPolicy() : null;
@@ -251,8 +386,7 @@ export function createMessageHandler({
     const usedToday = policy?.usage?.todayCount || 0;
     const isQuotaReached = Boolean(dailyQuota && usedToday >= dailyQuota);
 
-    // Handle /ai and /ai.<provider> [model] <prompt>
-    const aiParsed = parseAiCommand(commandText);
+    // Handle explicit /ai commands and active 3-minute AI continuations
     if (aiParsed) {
       if (policy?.permissions?.aiEnabled === false) {
         log(`Permintaan /ai ditolak: AI dinonaktifkan untuk token ini (${jid}).`, 'warn');
@@ -283,13 +417,12 @@ export function createMessageHandler({
         return;
       }
 
-      const contextInfo = extractContextInfo(normalized);
       const quotedNormalized = contextInfo?.quotedMessage
         ? extractMessageContent(contextInfo.quotedMessage)
         : null;
       const quotedText = quotedNormalized ? extractTextOrCaption(quotedNormalized) : '';
 
-      const finalPrompt = aiParsed.prompt && quotedText
+      const finalPrompt = aiParsed.prompt && quotedText && !isStickyContinuation
         ? `Konteks pesan yang dibalas:\n"${quotedText}"\n\nPermintaan:\n${aiParsed.prompt}`
         : aiParsed.prompt || quotedText;
 
@@ -298,14 +431,20 @@ export function createMessageHandler({
         return;
       }
 
-      if (!aiParsed.provider && /^reset$/i.test(finalPrompt)) {
+      if (!isStickyContinuation && !aiParsed.provider && /^reset$/i.test(finalPrompt)) {
         await aiMemory?.clearChat(jid);
-        await sendTextAndTrack(jid, 'Konteks percakapan AI untuk chat ini telah di-reset.', msg);
+        activeAiSessions.delete(sessionKey);
+        await sendTextAndTrack(jid, 'Konteks percakapan & sesi AI untuk chat ini telah di-reset.', msg);
         log(`Konteks percakapan AI di-reset untuk ${jid}.`, 'info');
         return;
       }
 
-      const sender = msg.key?.participant || jid;
+      if (!isStickyContinuation && !aiParsed.provider && /^(stop|off|selesai)$/i.test(finalPrompt)) {
+        activeAiSessions.delete(sessionKey);
+        await sendTextAndTrack(jid, 'Sesi AI aktif dihentikan. Panggil `/ai` lagi kalau butuh bantuan.', msg);
+        return;
+      }
+
       const aiFingerprint = createHash('sha256')
         .update(`${jid}\0${sender}\0ai\0${aiParsed.provider || 'auto'}\0${aiParsed.model || 'auto'}\0${finalPrompt}`)
         .digest('hex');
@@ -317,27 +456,116 @@ export function createMessageHandler({
 
       try {
         log(
-          `Memproses /ai (provider: ${aiParsed.provider || 'auto'}, model: ${aiParsed.model || 'auto'}) untuk ${jid}...`,
+          `Memproses ${isStickyContinuation ? 'lanjutan AI (3m)' : '/ai'} (provider: ${aiParsed.provider || 'auto'}, model: ${aiParsed.model || 'auto'}) untuk ${jid}...`,
           'info'
         );
         await sock.sendPresenceUpdate?.('composing', jid).catch(() => {});
+
+        const rawMentioned = Array.isArray(contextInfo?.mentionedJid) ? contextInfo.mentionedJid : [];
+        const nonBotMentionedJids = rawMentioned.filter(
+          (mJid) => !botIds.includes(jidDecode(mJid)?.user)
+        );
+        const knownContacts =
+          isGroup && groupContacts ? await groupContacts.listContacts(jid) : [];
+        const extraSystemContext = isGroup
+          ? buildGroupAiContext({ knownContacts, mentionedInMessage: nonBotMentionedJids })
+          : '';
+
         const ctx = aiMemory ? await aiMemory.getContext(jid) : { history: [], summary: '' };
-        const result = await generateAiReply({
+        const result = await aiReplyFn({
           prompt: finalPrompt,
           history: ctx.history,
           summary: ctx.summary,
+          extraSystemContext,
           requestedProvider: aiParsed.provider,
           requestedModel: aiParsed.model,
           log
         });
+
+        let replyText = result.text;
+        const verifiedMentions = new Set();
+
+        if (isGroup) {
+          const parsedDir = parseAiDirectives(result.text);
+          replyText = parsedDir.text || result.text;
+
+          const needsParticipants =
+            parsedDir.contactsToSave.length > 0 ||
+            parsedDir.mentionTargets.length > 0 ||
+            parsedDir.mentionAll;
+          const participantJids = needsParticipants ? await getGroupParticipantJids(jid) : [];
+          const allowedJids = new Set([
+            ...nonBotMentionedJids,
+            ...participantJids,
+            ...knownContacts.map((c) => c.jid)
+          ]);
+
+          // Persist introduced contacts only for JIDs verified in the incoming mention or group roster.
+          if (groupContacts && parsedDir.contactsToSave.length > 0) {
+            const validSaveTargets = new Set([...nonBotMentionedJids, ...participantJids]);
+            for (const c of parsedDir.contactsToSave) {
+              if (!validSaveTargets.has(c.jid)) continue;
+              const saved = await groupContacts.upsertContact(jid, {
+                jid: c.jid,
+                name: c.name,
+                note: c.note,
+                introducedBy: sender
+              });
+              if (saved) {
+                allowedJids.add(saved.jid);
+                log(`Kontak grup disimpan: ${saved.name} (${saved.jid}) di ${jid}`, 'info');
+              }
+            }
+          }
+
+          for (const targetJid of parsedDir.mentionTargets) {
+            if (allowedJids.has(targetJid)) {
+              verifiedMentions.add(targetJid);
+            }
+          }
+
+          if (parsedDir.mentionAll) {
+            const now = nowFn();
+            const lastPing = mentionAllLastAt.get(jid) || 0;
+            if (now - lastPing < mentionAllCooldownMs) {
+              replyText += '\n\n_Tag all sedang cooldown sebentar agar aman dari batasan spam WhatsApp._';
+            } else {
+              const memberTargets = participantJids.filter(
+                (pJid) => !botIds.includes(jidDecode(pJid)?.user)
+              );
+              if (memberTargets.length > 0) {
+                for (const pJid of memberTargets) verifiedMentions.add(pJid);
+                mentionAllLastAt.set(jid, now);
+                if (memberTargets.length <= 15) {
+                  const tagLine = memberTargets
+                    .map((pJid) => `@${jidDecode(pJid)?.user || pJid.split('@')[0]}`)
+                    .join(' ');
+                  replyText = `${replyText}\n\n${tagLine}`;
+                } else {
+                  replyText = `${replyText}\n\n📢 _Tag semua member (${memberTargets.length} orang)_`;
+                }
+              }
+            }
+          }
+        }
 
         const footer = result.requestedUnconfigured
           ? `\n\n_Info: API key ${result.requestedProvider} belum diisi di .env server -> dialihkan ke ${result.providerLabel} (${result.model})_`
           : result.usedFallback
             ? `\n\n_Backup AI: ${result.providerLabel} (${result.model})_`
             : '';
-        await sendTextAndTrack(jid, `${result.text}${footer}`, msg);
-        await aiMemory?.recordExchange(jid, finalPrompt, result.text, {
+
+        await sendTextAndTrack(jid, `${replyText}${footer}`, msg, {
+          mentions: Array.from(verifiedMentions),
+          isAiReply: true
+        });
+
+        setActiveAiSession(sessionKey, {
+          lastAiAt: nowFn(),
+          preferredProvider: aiParsed.provider || null
+        });
+
+        await aiMemory?.recordExchange(jid, finalPrompt, replyText, {
           provider: result.provider,
           model: result.model
         });

@@ -10,7 +10,8 @@ export class SessionManager {
     io,
     getPolicyForSession,
     onCommandExecuted,
-    aiMemory
+    aiMemory,
+    groupContacts
   }) {
     this.baseAuthDir = baseAuthDir;
     this.baseTmpDir = baseTmpDir;
@@ -19,6 +20,7 @@ export class SessionManager {
     this.getPolicyForSession = getPolicyForSession;
     this.onCommandExecuted = onCommandExecuted;
     this.aiMemory = aiMemory;
+    this.groupContacts = groupContacts;
     this.bots = new Map();
   }
 
@@ -55,6 +57,13 @@ export class SessionManager {
             recordExchange: (jid, userText, assistantText, meta) =>
               this.aiMemory.recordExchange(sessionId, jid, userText, assistantText, meta),
             clearChat: (jid) => this.aiMemory.clearChat(sessionId, jid)
+          }
+        : undefined,
+      groupContacts: this.groupContacts
+        ? {
+            listContacts: (groupJid) => this.groupContacts.listContacts(sessionId, groupJid),
+            upsertContact: (groupJid, contact) =>
+              this.groupContacts.upsertContact(sessionId, groupJid, contact)
           }
         : undefined
     });
@@ -115,6 +124,7 @@ export class SessionManager {
       await fs.rm(this.getTmpDirFor(sessionId), { recursive: true, force: true }).catch(() => {});
     }
     await this.aiMemory?.clearSession(sessionId);
+    await this.groupContacts?.clearSession(sessionId);
   }
 
   getSummary() {

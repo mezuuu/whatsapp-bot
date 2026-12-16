@@ -5,6 +5,7 @@ import express from 'express';
 import { Server } from 'socket.io';
 import { getConfiguredAiProviders } from './aiService.js';
 import { AiConversationMemory } from './aiMemory.js';
+import { GroupContactStore } from './groupContacts.js';
 import { SessionManager } from './sessionManager.js';
 import { LoginRateLimiter, TokenStore, extractRequestToken } from './tokenAuth.js';
 
@@ -61,6 +62,9 @@ export function createBackendServer({
   const aiMemory = new AiConversationMemory({
     memoryFile: path.join(path.dirname(tokensFile), 'ai-memory.json')
   });
+  const groupContacts = new GroupContactStore({
+    contactsFile: path.join(path.dirname(tokensFile), 'group-contacts.json')
+  });
 
   const sessionManager = new SessionManager({
     baseAuthDir: authDir,
@@ -69,7 +73,8 @@ export function createBackendServer({
     io,
     getPolicyForSession: (sessionId) => tokenStore.getSessionPolicy(sessionId),
     onCommandExecuted: (sessionId) => tokenStore.recordCommandUsage(sessionId),
-    aiMemory
+    aiMemory,
+    groupContacts
   });
 
   function disconnectSocketsForSession(sessionId) {
