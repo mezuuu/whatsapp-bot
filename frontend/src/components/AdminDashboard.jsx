@@ -443,7 +443,7 @@ export function AdminDashboard({
               </div>
 
               <div className="field">
-                <label>Masa Berlaku</label>
+                <span className="field-label">Masa Berlaku</span>
                 <div className="expiry-switch">
                   <button
                     type="button"
@@ -511,7 +511,9 @@ export function AdminDashboard({
                     checked={newAiEnabled}
                     onChange={(e) => setNewAiEnabled(e.target.checked)}
                   />
-                  <span>Izinkan fitur AI Chatbot (`/ai`)</span>
+                  <span>
+                    Izinkan fitur AI Chatbot (<code>/ai</code>)
+                  </span>
                 </label>
               </div>
 
@@ -535,6 +537,8 @@ export function AdminDashboard({
 
             <div className="toolbar-row">
               <input
+                id="admin-token-search"
+                name="tokenSearch"
                 type="search"
                 className="search-input"
                 value={search}
@@ -876,7 +880,7 @@ export function AdminDashboard({
               </div>
 
               <div className="field">
-                <label>Masa Berlaku</label>
+                <span className="field-label">Masa Berlaku</span>
                 <div className="expiry-switch">
                   <button
                     type="button"

@@ -198,7 +198,8 @@ input {
   gap: 6px;
 }
 
-.field label {
+.field label,
+.field-label {
   font-size: 0.8rem;
   font-weight: 600;
   color: var(--ink-muted);

@@ -34,6 +34,9 @@ export default function App() {
   const [view, setView] = useState('home'); // 'home' | 'login' | 'admin'
   const [sessionToken, setSessionToken] = useState('');
   const [authSession, setAuthSession] = useState(null);
+  const [restoringSession, setRestoringSession] = useState(() =>
+    Boolean(sessionStorage.getItem(SESSION_STORAGE_KEY))
+  );
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [socketConnected, setSocketConnected] = useState(false);
@@ -158,6 +161,8 @@ export default function App() {
         attachSocket(url, savedJwt, me);
       } catch {
         sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      } finally {
+        if (!cancelled) setRestoringSession(false);
       }
     })();
 
@@ -285,11 +290,13 @@ export default function App() {
 
   const isLoggedIn = Boolean(authSession && sessionToken);
   const isAdmin = authSession?.role === 'admin';
-  const waStatusText = isLoggedIn
-    ? socketConnected
-      ? STATUS_LABELS[waState.status] || waState.status
-      : 'Menghubungkan Panel...'
-    : 'Belum Login';
+  const waStatusText = restoringSession
+    ? 'Memulihkan Sesi...'
+    : isLoggedIn
+      ? socketConnected
+        ? STATUS_LABELS[waState.status] || waState.status
+        : 'Menghubungkan Panel...'
+      : 'Belum Login';
 
   return (
     <div className="studio-shell">
@@ -340,7 +347,7 @@ export default function App() {
             <span>{waStatusText}</span>
           </div>
 
-          {!isLoggedIn ? (
+          {!isLoggedIn && !restoringSession ? (
             view !== 'login' && (
               <button
                 type="button"
@@ -353,11 +360,11 @@ export default function App() {
                 Masuk / Hubungkan Bot
               </button>
             )
-          ) : (
+          ) : isLoggedIn ? (
             <button type="button" className="btn btn-secondary btn-compact" onClick={handleLogoutPanel}>
               Keluar
             </button>
-          )}
+          ) : null}
         </div>
       </header>
 
@@ -399,7 +406,14 @@ export default function App() {
 
       {view === 'home' && (
         <main className="workspace-grid">
-          {!isLoggedIn ? (
+          {restoringSession ? (
+            <section className="stage-panel" aria-label="Memulihkan sesi">
+              <div className="panel-head">
+                <h2>Memulihkan Sesi Panel...</h2>
+              </div>
+              <p className="panel-sub">Menghubungkan kembali ke sesi WhatsApp aktif Anda.</p>
+            </section>
+          ) : !isLoggedIn ? (
             <section className="stage-panel home-welcome-card" aria-label="Selamat datang">
               <div className="panel-head">
                 <div>
