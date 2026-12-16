@@ -18,10 +18,10 @@ const DUPLICATE_COMMAND_WINDOW_MS = 10_000;
 const MAX_RECENT_COMMAND_FINGERPRINTS = 1000;
 const DEFAULT_AI_SESSION_TIMEOUT_MS = 3 * 60 * 1000;
 const MENTION_ALL_COOLDOWN_MS = 60_000;
-const GROUP_META_CACHE_TTL_MS = 60_000;
+const GROUP_META_CACHE_TTL_MS = 15 * 60 * 1000;
 const MAX_ACTIVE_AI_SESSIONS = 1000;
 const MAX_AI_REPLY_IDS = 500;
-const MAX_CONTACTS_IN_PROMPT = 50;
+const MAX_CONTACTS_IN_PROMPT = 30;
 
 function buildUsageGuide(defaultPackName) {
   return [
@@ -332,27 +332,24 @@ export function createMessageHandler({
 
   function buildGroupAiContext({ knownContacts, mentionedInMessage }) {
     const lines = [
-      '[Konteks Grup WhatsApp & Hak Akses Mention]:',
-      '- Jika user memperkenalkan seseorang yang di-mention di pesan ini (nama/panggilan/ciri), simpan kontaknya dengan menyertakan tag tak terlihat di akhir balasan: [[SAVE_CONTACT:jid=JID_ASLI|name=NAMA|note=INFO_SINGKAT]]',
-      '- Jika kamu perlu memanggil/mention anggota grup yang sudah dikenal di daftar kontak atau pesan ini, tulis [[MENTION:JID_ASLI]] di posisi yang sesuai.',
-      '- Jika user meminta mention/tag semua anggota grup ("tag all", "mention all", "panggil semua"), sertakan [[MENTION_ALL]] di akhir balasan.'
+      '[Grup WA]:',
+      '- Jika user mengenalkan orang yang di-mention, akhiri balasan dengan [[SAVE_CONTACT:jid=JID|name=NAMA|note=INFO]].',
+      '- Untuk tag member dikenal, tulis [[MENTION:JID]]. Untuk tag semua, akhiri dengan [[MENTION_ALL]].'
     ];
 
     if (mentionedInMessage.length > 0) {
       const desc = mentionedInMessage
-        .map((j) => `@${jidDecode(j)?.user || j.split('@')[0]} (jid: ${j})`)
+        .map((j) => `@${extractJidUser(j)} (${j})`)
         .join(', ');
-      lines.push(`- Orang yang di-mention di pesan user barusan: ${desc}`);
+      lines.push(`- Mention di pesan ini: ${desc}`);
     }
 
     if (knownContacts.length > 0) {
       const list = knownContacts
         .slice(-MAX_CONTACTS_IN_PROMPT)
-        .map((c) => `  * ${c.name} (jid: ${c.jid})${c.note ? ` — ${c.note}` : ''}`)
-        .join('\n');
-      lines.push(`- Daftar kontak grup yang sudah kamu kenal:\n${list}`);
-    } else {
-      lines.push('- Belum ada kontak grup yang tersimpan. Kalau user mengenalkan seseorang dengan mention, simpan dengan [[SAVE_CONTACT:...]].');
+        .map((c) => `${c.name}=${c.jid}${c.note ? ` (${c.note})` : ''}`)
+        .join('; ');
+      lines.push(`- Kontak grup: ${list}`);
     }
 
     return lines.join('\n');
@@ -533,23 +530,27 @@ export function createMessageHandler({
       }
 
       try {
+        const startedAt = nowFn();
         log(
           `Memproses ${isStickyContinuation ? 'lanjutan AI (3m)' : '/ai'} (provider: ${aiParsed.provider || 'auto'}, model: ${aiParsed.model || 'auto'}) untuk ${jid}...`,
           'info'
         );
-        await sock.sendPresenceUpdate?.('composing', jid).catch(() => {});
+        // Fire-and-forget typing indicator + warm group metadata in parallel with AI request.
+        sock.sendPresenceUpdate?.('composing', jid).catch(() => {});
 
         const rawMentioned = Array.isArray(contextInfo?.mentionedJid) ? contextInfo.mentionedJid : [];
         const nonBotMentionedJids = rawMentioned.filter(
           (mJid) => !botIds.includes(jidDecode(mJid)?.user)
         );
-        const knownContacts =
-          isGroup && groupContacts ? await groupContacts.listContacts(jid) : [];
+        const [knownContacts, ctx] = await Promise.all([
+          isGroup && groupContacts ? groupContacts.listContacts(jid) : Promise.resolve([]),
+          aiMemory ? aiMemory.getContext(jid) : Promise.resolve({ history: [], summary: '' })
+        ]);
         const extraSystemContext = isGroup
           ? buildGroupAiContext({ knownContacts, mentionedInMessage: nonBotMentionedJids })
           : '';
 
-        const ctx = aiMemory ? await aiMemory.getContext(jid) : { history: [], summary: '' };
+        const participantsPromise = isGroup ? getGroupParticipants(jid) : Promise.resolve([]);
         const result = await aiReplyFn({
           prompt: finalPrompt,
           history: ctx.history,
@@ -573,7 +574,7 @@ export function createMessageHandler({
             parsedDir.mentionTargets.length > 0 ||
             parsedDir.mentionAll ||
             hasBareAtToken;
-          const participants = needsParticipants ? await getGroupParticipants(jid) : [];
+          const participants = needsParticipants ? await participantsPromise : [];
           const participantUsers = new Set(
             participants.flatMap((p) => [p.id, p.lid, p.phoneNumber].map(extractJidUser)).filter(Boolean)
           );
@@ -688,7 +689,7 @@ export function createMessageHandler({
         });
         await onCommandExecuted?.();
         log(
-          `Balasan AI terkirim ke ${jid} via ${result.provider} (${result.model})${mentionsList.length ? ` [mentions:${mentionsList.length}]` : ''}${result.usedFallback ? ' [fallback]' : ''}`,
+          `Balasan AI terkirim ke ${jid} via ${result.provider} (${result.model}) dalam ${Math.max(0, nowFn() - startedAt)}ms${mentionsList.length ? ` [mentions:${mentionsList.length}]` : ''}${result.usedFallback ? ' [fallback]' : ''}`,
           'success'
         );
       } catch (err) {
@@ -697,7 +698,7 @@ export function createMessageHandler({
           () => {}
         );
       } finally {
-        await sock.sendPresenceUpdate?.('paused', jid).catch(() => {});
+        sock.sendPresenceUpdate?.('paused', jid).catch(() => {});
       }
       return;
     }

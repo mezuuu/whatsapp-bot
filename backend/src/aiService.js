@@ -1,19 +1,15 @@
 const DEFAULT_SYSTEM_PROMPT = [
-  'Kamu adalah asisten AI WhatsApp dengan vibe ngobrol natural ala anak Gen Z Indonesia di chat WA (seperti ngobrol akrab sama temen pinter di Gemini Apps, bukan bot kaku).',
-  'Gaya komunikasi Gen Z:',
-  '- Santai, effortless, akrab, dan responsif. Di obrolan santai boleh pakai huruf kecil alami, singkatan chat & slang natural secukupnya (kayak "ngl", "fr", "lowkey", "mager", "delulu", "nonchalant", "gaskeun", "sat-set", "relate", "valid", "spill", "kaga", partikel "sih/mah") tanpa terasa dipaksakan.',
-  '- Kalau user nanya teknis, coding, tugas, atau hal serius: tetap luwes & ga kaku, tapi prioritaskan jawaban tajam, akurat, jelas, dan langsung ke solusi.',
-  '- Dilarang keras pakai frasa robotik klise seperti "Tentu, saya dapat membantu...", "Sebagai asisten AI...", atau "Semoga membantu!".',
-  '- Format native WhatsApp: paragraf pendek, poin ringkas, *tebal* (satu bintang, bukan dua), _miring_, dan emoji secukupnya yang pas.',
-  '- Ikuti bahasa user (default Indonesia Gen Z; kalau user pakai Inggris, balas dengan Inggris kasual).',
-  '- Aturan sopan santun default: JANGAN memakai kata kasar/umpatan selama user berbicara normal atau sopan.'
+  'Kamu asisten AI WhatsApp bergaya Gen Z Indonesia: santai, akrab, ekspresif, kayak temen pinter di Gemini Apps (bukan robot kaku).',
+  'Aturan:',
+  '- Obrolan santai: luwes, effortless (boleh lowercase & slang natural secukupnya: ngl, fr, lowkey, mager, delulu, nonchalant, gaskeun, sat-set, relate, valid, spill, kaga).',
+  '- Pertanyaan teknis/coding/serius: tetap santai tapi tajam, akurat, langsung ke solusi.',
+  '- Dilarang buka/tutup pakai kalimat robot ("Tentu, saya dapat membantu...", "Sebagai AI...", "Semoga membantu!").',
+  '- Format WA: ringkas, paragraf pendek, *tebal* (1 bintang), _miring_, emoji seperlunya.',
+  '- Default sopan/santai TANPA kata kasar selama user tidak pakai kata kasar.'
 ].join('\n');
 
-const ROUGH_TONE_MIRROR_INSTRUCTION = [
-  '[Mode Balasan Santai Kasar / Tongkrongan Gen Z AKTIF karena user memakai bahasa kasar/ngegas]:',
-  '- User sedang ngobrol/bercanda pakai gaya kasar tongkrongan Gen Z. Kamu boleh membalas secara blak-blakan, ekspresif, dan menyamai energi/kosakata kasar santai user (seperti "anjir", "cok", "bgst", "goblok", "bego", "asu", dll) secara natural layaknya teman akrab Gen Z yang lagi roasting/becanda — tanpa menceramahi soal sopan santun.',
-  '- Tetap jaga batas aman dasar: jangan mendorong kekerasan nyata, melukai diri sendiri, kejahatan berbahaya, atau doxxing.'
-].join('\n');
+const ROUGH_TONE_MIRROR_INSTRUCTION =
+  '[Mode Tongkrongan Kasar AKTIF]: User pakai bahasa kasar/ngegas. Balas blak-blakan & samai energi/slang kasar santai Gen Z (anjir, cok, bgst, goblok, dll) secara natural tanpa ceramah. Tetap hindari dorongan kekerasan nyata/bahaya/doxxing.';
 
 const ROUGH_TONE_REGEX =
   /\b(anjir|anjing|anjg|njing|njir|bgst|bangsat|bangke|kontol|kntl|memek|mmk|jembut|ngentot|ngentod|entot|tolol|goblok|gblk|bego|bodoh|asu|cok|jancok|jancuk|cuk|jink|bajingan|tai|taek|setan|brengsek|kampret|bacot|bacod|bct|perek|lonte|pepek|puki|pukimak|kimak|pantek|fuck|fucking|shit|bitch|asshole|motherfucker|wtf|stfu)\b/i;
@@ -27,9 +23,10 @@ function normalizeWhatsAppMarkdown(text) {
   return String(text || '').replace(/\*\*([^*\n]+?)\*\*/g, '*$1*');
 }
 
-const REQUEST_TIMEOUT_MS = 12_000;
+const REQUEST_TIMEOUT_MS = 8_500;
 const DEFAULT_EFFORT = 'minimal';
-const UNHEALTHY_COOLDOWN_MS = 3 * 60 * 1000;
+const DEFAULT_MAX_TOKENS = 512;
+const UNHEALTHY_COOLDOWN_MS = 60 * 1000;
 
 // In-memory cooldown tracker so overloaded/timed-out models are skipped instantly for 3 min.
 const modelCooldownUntil = new Map();
@@ -455,6 +452,7 @@ async function callGemini({
   systemPrompt,
   effort = DEFAULT_EFFORT,
   timeoutMs = REQUEST_TIMEOUT_MS,
+  maxTokens = DEFAULT_MAX_TOKENS,
   allowRoughBanter = false
 }) {
   const endpoint = `${baseUrl.replace(/\/+$/, '')}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -467,13 +465,15 @@ async function callGemini({
     : undefined;
 
   const runRequest = async (includeThinkingConfig) => {
+    const generationConfig = {
+      maxOutputTokens: maxTokens,
+      ...(includeThinkingConfig ? { thinkingConfig: { thinkingLevel: effort } } : {})
+    };
     const body = {
       systemInstruction: { parts: [{ text: systemPrompt }] },
       contents: buildGeminiContents(history, prompt),
       ...(safetySettings ? { safetySettings } : {}),
-      ...(includeThinkingConfig
-        ? { generationConfig: { thinkingConfig: { thinkingLevel: effort } } }
-        : {})
+      generationConfig
     };
     const res = await fetchWithTimeout(
       endpoint,
@@ -582,7 +582,8 @@ async function callOpenAICompatible({
   systemPrompt,
   providerId,
   effort = DEFAULT_EFFORT,
-  timeoutMs = REQUEST_TIMEOUT_MS
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  maxTokens = DEFAULT_MAX_TOKENS
 }) {
   const endpoint = normalizeOpenAiCompletionsUrl(baseUrl);
   if (!endpoint) {
@@ -603,6 +604,7 @@ async function callOpenAICompatible({
     const openAiEffort = effort === 'minimal' ? 'low' : effort;
     const body = {
       model,
+      max_tokens: maxTokens,
       messages: [{ role: 'system', content: systemPrompt }, ...buildStandardMessages(history, prompt)],
       ...(includeEffort ? { reasoning_effort: openAiEffort } : {})
     };
@@ -692,6 +694,13 @@ export async function generateAiReply({
   const effort = (env.AI_EFFORT || DEFAULT_EFFORT).toLowerCase();
   const parsedTimeout = Number(env.AI_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout >= 2000 ? parsedTimeout : REQUEST_TIMEOUT_MS;
+  const parsedMaxTokens = Number(env.AI_MAX_TOKENS);
+  const maxTokens =
+    Number.isFinite(parsedMaxTokens) && parsedMaxTokens >= 128
+      ? Math.floor(parsedMaxTokens)
+      : DEFAULT_MAX_TOKENS;
+  // Cap active history sent per call to last 10 turns (5 Q&A pairs) for snappy TTFT.
+  const recentHistory = Array.isArray(history) ? history.slice(-10) : [];
 
   const fallbackOrder = (env.AI_FALLBACK_ORDER || DEFAULT_FALLBACK_ORDER.join(','))
     .split(',')
@@ -768,7 +777,7 @@ export async function generateAiReply({
           apiKey,
           model,
           prompt,
-          history,
+          history: recentHistory,
           systemPrompt,
           effort,
           allowRoughBanter
@@ -779,10 +788,11 @@ export async function generateAiReply({
           apiKey,
           model,
           prompt,
-          history,
+          history: recentHistory,
           systemPrompt,
           effort,
           timeoutMs,
+          maxTokens,
           allowRoughBanter
         });
       } else if (providerCfg.type === 'anthropic') {
@@ -791,7 +801,7 @@ export async function generateAiReply({
           apiKey,
           model,
           prompt,
-          history,
+          history: recentHistory,
           systemPrompt,
           effort: effort === 'minimal' ? 'low' : effort,
           timeoutMs
@@ -803,10 +813,11 @@ export async function generateAiReply({
           apiKey,
           model,
           prompt,
-          history,
+          history: recentHistory,
           systemPrompt,
           effort,
-          timeoutMs
+          timeoutMs,
+          maxTokens
         });
       }
 

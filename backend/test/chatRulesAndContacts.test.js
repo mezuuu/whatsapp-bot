@@ -260,7 +260,7 @@ test('Gen Z rough tone detection triggers only on rough user input and normalize
   });
   assert.equal(polite.allowRoughBanter, false);
   assert.equal(polite.text, 'Ini *contoh tebal* buat WA.');
-  assert.equal(capturedSystemPolite.includes('Mode Balasan Santai Kasar'), false);
+  assert.equal(capturedSystemPolite.includes('Mode Tongkrongan Kasar'), false);
 
   const rough = await generateAiReply({
     prompt: 'Anjir cok error mulu nih kode bgst',
@@ -273,7 +273,7 @@ test('Gen Z rough tone detection triggers only on rough user input and normalize
     }
   });
   assert.equal(rough.allowRoughBanter, true);
-  assert.equal(capturedSystemRough.includes('Mode Balasan Santai Kasar'), true);
+  assert.equal(capturedSystemRough.includes('Mode Tongkrongan Kasar'), true);
 
   const parsed = parseAiDirectives('Halo [[MENTION:628123@s.whatsapp.net]] [[MENTION_ALL]]');
   assert.deepEqual(parsed.mentionTargets, ['628123@s.whatsapp.net']);
