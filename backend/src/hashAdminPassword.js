@@ -49,7 +49,7 @@ const password = process.stdin.isTTY
   : await readPipedPassword();
 
 if (process.stdin.isTTY) {
-  const confirmation = await readHiddenPassword('Confirm password: ');
+  const confirmation = await readHiddenPassword('Confirm admin password: ');
   if (password !== confirmation) {
     throw new Error('Passwords do not match.');
   }

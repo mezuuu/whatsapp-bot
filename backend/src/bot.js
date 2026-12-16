@@ -12,12 +12,28 @@ import { createMessageHandler } from './messageHandler.js';
 import { patchStickerAudioProto } from './soundSticker.js';
 
 export class WhatsAppBotManager {
-  constructor({ config, io }) {
+  constructor({
+    config,
+    io,
+    sessionId = 'admin',
+    onState,
+    onLog,
+    getPolicy,
+    onCommandExecuted,
+    aiMemory
+  }) {
     this.config = config;
     this.io = io;
+    this.sessionId = sessionId;
+    this.onState = onState;
+    this.onLog = onLog;
+    this.getPolicy = getPolicy;
+    this.onCommandExecuted = onCommandExecuted;
+    this.aiMemory = aiMemory;
     this.sock = null;
     this.reconnectTimer = null;
     this.isStarting = false;
+    this.isStopped = false;
     this.sentMessageIds = new Set();
     this.processedMessageIds = new Set();
     this.recentCommandFingerprints = new Map();
@@ -35,13 +51,21 @@ export class WhatsAppBotManager {
       level,
       timestamp: new Date().toISOString()
     };
-    console.log(`[${entry.level.toUpperCase()}] ${entry.message}`);
-    this.io.emit('bot:log', entry);
+    console.log(`[${this.sessionId}][${entry.level.toUpperCase()}] ${entry.message}`);
+    if (typeof this.onLog === 'function') {
+      this.onLog(entry);
+    } else if (this.io) {
+      this.io.to(`session:${this.sessionId}`).emit('bot:log', entry);
+    }
   }
 
   setState(patch) {
     this.state = { ...this.state, ...patch };
-    this.io.emit('wa:state', this.state);
+    if (typeof this.onState === 'function') {
+      this.onState(this.state);
+    } else if (this.io) {
+      this.io.to(`session:${this.sessionId}`).emit('wa:state', this.state);
+    }
   }
 
   getState() {
@@ -52,6 +76,7 @@ export class WhatsAppBotManager {
     await fs.mkdir(this.config.authDir, { recursive: true });
     const entries = await fs.readdir(this.config.authDir);
     for (const entry of entries) {
+      if (this.sessionId === 'admin' && entry === 'sessions') continue;
       await fs.rm(path.join(this.config.authDir, entry), {
         recursive: true,
         force: true,
@@ -62,7 +87,7 @@ export class WhatsAppBotManager {
   }
 
   async start() {
-    if (this.isStarting) return;
+    if (this.isStarting || this.isStopped) return;
     this.isStarting = true;
 
     if (this.reconnectTimer) {
@@ -115,7 +140,10 @@ export class WhatsAppBotManager {
         log: (msg, level) => this.log(msg, level),
         sentMessageIds: this.sentMessageIds,
         processedMessageIds: this.processedMessageIds,
-        recentCommandFingerprints: this.recentCommandFingerprints
+        recentCommandFingerprints: this.recentCommandFingerprints,
+        getPolicy: this.getPolicy,
+        onCommandExecuted: this.onCommandExecuted,
+        aiMemory: this.aiMemory
       });
 
       sock.ev.on('creds.update', saveCreds);
@@ -191,10 +219,42 @@ export class WhatsAppBotManager {
   }
 
   scheduleReconnect(delayMs) {
+    if (this.isStopped) return;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = setTimeout(() => {
-      this.start();
+      if (!this.isStopped) this.start();
     }, delayMs);
+  }
+
+  async stop({ destroyAuth = false } = {}) {
+    this.isStopped = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.sock) {
+      const currentSock = this.sock;
+      this.sock = null;
+      currentSock.ev.removeAllListeners('creds.update');
+      currentSock.ev.removeAllListeners('connection.update');
+      currentSock.ev.removeAllListeners('messages.upsert');
+      try {
+        if (destroyAuth && this.state.status === 'connected') {
+          await currentSock.logout();
+        }
+      } catch {
+        // ignore socket logout error on revoke
+      }
+      try {
+        currentSock.end(undefined);
+      } catch {
+        // ignore socket close error
+      }
+    }
+    if (destroyAuth) {
+      await fs.rm(this.config.authDir, { recursive: true, force: true }).catch(() => { });
+      await fs.rm(this.config.tmpDir, { recursive: true, force: true }).catch(() => { });
+    }
   }
 
   async requestPairingCode(rawPhoneNumber) {
@@ -223,6 +283,7 @@ export class WhatsAppBotManager {
   }
 
   async reconnect() {
+    this.isStopped = false;
     this.log('Memulai ulang koneksi WhatsApp secara manual...', 'info');
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);

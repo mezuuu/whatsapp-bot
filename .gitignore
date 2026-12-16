@@ -1,6 +1,7 @@
 node_modules/
 backend/node_modules/
 backend/auth_info/
+backend/data/
 backend/tmp/
 frontend/node_modules/
 frontend/dist/

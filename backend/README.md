@@ -17,6 +17,9 @@ Tambahkan di **Settings -> Variables and secrets**:
 - `ADMIN_PASSWORD_HASH` *(Secret)*: Hash scrypt dari password dashboard. Buat dengan `npm run hash-password`.
 - `CORS_ORIGIN` *(Variable)*: URL Vercel frontend kamu, misal `https://nama-project.vercel.app`.
 - `DEFAULT_PACK_NAME` *(Variable, opsional)*: Default nama pack jika user mengetik `/s` atau `/sa` tanpa titik (default: `Mezuu Sticker`).
+- **AI Chatbot Secrets (opsional, bisa lebih dari 1 key dipisah koma untuk backup):**
+  - `GEMINI_API_KEYS`, `OPENAI_API_KEYS`, `ANTHROPIC_API_KEYS`, `DEEPSEEK_API_KEYS`, `GROK_API_KEYS`, `KIMI_API_KEYS`, `OPENROUTER_API_KEYS`
+  - `AI_FALLBACK_ORDER` *(Variable, opsional)*: Urutan fallback provider (default: `gemini,gpt,claude,deepseek,grok,kimi,openrouter,custom`).
 
 Dashboard tetap menggunakan password aslinya saat login; server hanya menyimpan hash. Jangan isi `ADMIN_PASSWORD_HASH` dengan password biasa. Aplikasi sengaja tidak menerima `ADMIN_PASSWORD` sebagai fallback.
 

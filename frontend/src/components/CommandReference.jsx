@@ -5,6 +5,9 @@ const COMMANDS = [
   { syntax: '/s.NamaPack', desc: 'Sticker dengan nama pack kustom' },
   { syntax: '/sa', desc: 'Sound Sticker (video animasi + audio)' },
   { syntax: '/sa.NamaPack', desc: 'Sound Sticker dengan nama pack kustom' },
+  { syntax: '/ai Halo', desc: 'Tanya AI (auto provider + backup fallback)' },
+  { syntax: '/ai.gemini Halo', desc: 'Pilih provider spesifik (gemini, gpt, claude, deepseek, grok, kimi)' },
+  { syntax: '/ai.gemini neon Halo', desc: 'Pilih model (hydrogen, neon, argon, carbon, flash, pro; effort low)' },
   { syntax: '/panduan', desc: 'Awalan "/" salah atau tanpa media membalas panduan' }
 ];
 
