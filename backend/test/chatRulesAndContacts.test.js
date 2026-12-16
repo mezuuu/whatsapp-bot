@@ -280,7 +280,7 @@ test('Gen Z rough tone detection triggers only on rough user input and normalize
   assert.equal(parsed.mentionAll, true);
 });
 
-test('Persona prompt mirrors user register, limits slang, and accepts admin style notes', async () => {
+test('Persona prompt mirrors user register, limits slang, includes jomok meme lore, and accepts admin style notes', async () => {
   let captured = '';
   await generateAiReply({
     prompt: 'halo, jelasin promise di js dong',
@@ -298,7 +298,35 @@ test('Persona prompt mirrors user register, limits slang, and accepts admin styl
   });
   assert.match(captured, /Cerminkan user/);
   assert.match(captured, /maksimal 1-2 istilah/);
+  assert.match(captured, /jomok/i);
   assert.match(captured, /Catatan gaya tambahan dari admin:\] Hindari kata X/);
+});
+
+test('Multi-key backup tries all keys on the fastest primary model before falling back to slower models', async () => {
+  const attempts = [];
+  const res = await generateAiReply({
+    prompt: 'tes backup key',
+    env: {
+      GEMINI_API_KEYS: 'dead-key-1,healthy-key-2',
+      GEMINI_DEFAULT_MODEL: 'gemini-3.1-flash-lite',
+      GEMINI_FALLBACK_MODELS: 'gemini-3.5-flash',
+      AI_FALLBACK_ORDER: 'gemini'
+    },
+    callers: {
+      async gemini({ apiKey, model }) {
+        attempts.push(`${apiKey}:${model}`);
+        if (apiKey === 'dead-key-1') {
+          throw new Error('Timeout');
+        }
+        return 'Berhasil pakai backup key!';
+      }
+    }
+  });
+  assert.equal(res.text, 'Berhasil pakai backup key!');
+  assert.deepEqual(attempts, [
+    'dead-key-1:gemini-3.1-flash-lite',
+    'healthy-key-2:gemini-3.1-flash-lite'
+  ]);
 });
 
 test('Personal mention resolves LID->PN canonical JID and auto-binds bare @digits and @ContactName', async (t) => {
