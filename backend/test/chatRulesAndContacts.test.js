@@ -280,6 +280,27 @@ test('Gen Z rough tone detection triggers only on rough user input and normalize
   assert.equal(parsed.mentionAll, true);
 });
 
+test('Persona prompt mirrors user register, limits slang, and accepts admin style notes', async () => {
+  let captured = '';
+  await generateAiReply({
+    prompt: 'halo, jelasin promise di js dong',
+    env: {
+      GEMINI_API_KEYS: 'k1',
+      AI_FALLBACK_ORDER: 'gemini',
+      AI_STYLE_NOTES: 'Hindari kata X'
+    },
+    callers: {
+      async gemini({ systemPrompt }) {
+        captured = systemPrompt;
+        return 'ok';
+      }
+    }
+  });
+  assert.match(captured, /Cerminkan user/);
+  assert.match(captured, /maksimal 1-2 istilah/);
+  assert.match(captured, /Catatan gaya tambahan dari admin:\] Hindari kata X/);
+});
+
 test('Personal mention resolves LID->PN canonical JID and auto-binds bare @digits and @ContactName', async (t) => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wabot-lid-'));
   t.after(async () => fs.rm(tmpDir, { recursive: true, force: true }));
