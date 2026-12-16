@@ -227,7 +227,7 @@ export function createMessageHandler({
     return sess;
   }
 
-  async function getGroupParticipantJids(groupJid) {
+  async function getGroupParticipants(groupJid) {
     const now = nowFn();
     const cached = groupMetaCache.get(groupJid);
     if (cached && now - cached.fetchedAt < GROUP_META_CACHE_TTL_MS) {
@@ -239,7 +239,13 @@ export function createMessageHandler({
     try {
       const meta = await sock.groupMetadata(groupJid);
       const list = Array.isArray(meta?.participants)
-        ? meta.participants.map((p) => p?.id).filter(Boolean)
+        ? meta.participants
+            .filter((p) => p?.id)
+            .map((p) => ({
+              id: p.id,
+              lid: p.lid || '',
+              phoneNumber: p.phoneNumber || ''
+            }))
         : [];
       if (groupMetaCache.size >= 200) {
         groupMetaCache.delete(groupMetaCache.keys().next().value);
@@ -250,6 +256,78 @@ export function createMessageHandler({
       log(`Gagal membaca metadata grup ${groupJid}: ${err.message}`, 'warn');
       return [];
     }
+  }
+
+  function extractJidUser(jidOrDigits) {
+    const s = String(jidOrDigits || '').trim();
+    if (!s) return '';
+    return jidDecode(s)?.user || s.split('@')[0].split(':')[0];
+  }
+
+  /**
+   * Resolves any JID, LID, phone JID, bare digits, or saved contact name to the
+   * group's canonical participant JID (`p.id`, matching TAG ALL's verified format).
+   */
+  function resolveGroupMember(rawTarget, participants, knownContacts, fallbackJids = []) {
+    const target = String(rawTarget || '').trim();
+    if (!target) return null;
+    const lowerTarget = target.toLowerCase();
+
+    // 1. Check if target matches a saved contact name/alias first
+    let candidateIdOrDigits = target;
+    const contactByName = knownContacts.find(
+      (c) =>
+        c.name.toLowerCase() === lowerTarget ||
+        (Array.isArray(c.aliases) && c.aliases.some((a) => a.toLowerCase() === lowerTarget))
+    );
+    if (contactByName) {
+      candidateIdOrDigits = contactByName.jid;
+    }
+
+    const targetUser = extractJidUser(candidateIdOrDigits);
+    const contactUsers = new Set(
+      contactByName
+        ? [contactByName.jid, contactByName.lid, contactByName.phoneNumber]
+            .map(extractJidUser)
+            .filter(Boolean)
+        : [targetUser].filter(Boolean)
+    );
+
+    // Also inspect any saved contact whose jid/lid/phoneNumber matches targetUser
+    for (const c of knownContacts) {
+      const cUsers = [c.jid, c.lid, c.phoneNumber].map(extractJidUser).filter(Boolean);
+      if (cUsers.includes(targetUser)) {
+        for (const u of cUsers) contactUsers.add(u);
+      }
+    }
+
+    // 2. Map to canonical participant in sock.groupMetadata(groupJid)
+    for (const p of participants) {
+      const pUsers = [p.id, p.lid, p.phoneNumber].map(extractJidUser).filter(Boolean);
+      if (pUsers.some((u) => contactUsers.has(u))) {
+        return {
+          jid: p.id,
+          user: extractJidUser(p.id),
+          lid: p.lid || '',
+          phoneNumber: p.phoneNumber || ''
+        };
+      }
+    }
+
+    // 3. Fallback to verified incoming mentionedJids or saved contact JID if metadata unavailable
+    for (const fJid of [...fallbackJids, ...knownContacts.map((c) => c.jid)]) {
+      const fUser = extractJidUser(fJid);
+      if (fUser && contactUsers.has(fUser)) {
+        return {
+          jid: fJid,
+          user: fUser,
+          lid: fJid.endsWith('@lid') ? fJid : '',
+          phoneNumber: fJid.endsWith('@s.whatsapp.net') ? fJid : ''
+        };
+      }
+    }
+
+    return null;
   }
 
   function buildGroupAiContext({ knownContacts, mentionedInMessage }) {
@@ -489,38 +567,76 @@ export function createMessageHandler({
           const parsedDir = parseAiDirectives(result.text);
           replyText = parsedDir.text || result.text;
 
+          const hasBareAtToken = /@[A-Za-z0-9_.-]{2,}/.test(replyText);
           const needsParticipants =
             parsedDir.contactsToSave.length > 0 ||
             parsedDir.mentionTargets.length > 0 ||
-            parsedDir.mentionAll;
-          const participantJids = needsParticipants ? await getGroupParticipantJids(jid) : [];
-          const allowedJids = new Set([
-            ...nonBotMentionedJids,
-            ...participantJids,
-            ...knownContacts.map((c) => c.jid)
-          ]);
+            parsedDir.mentionAll ||
+            hasBareAtToken;
+          const participants = needsParticipants ? await getGroupParticipants(jid) : [];
+          const participantUsers = new Set(
+            participants.flatMap((p) => [p.id, p.lid, p.phoneNumber].map(extractJidUser)).filter(Boolean)
+          );
+          const incomingUsers = new Set(nonBotMentionedJids.map(extractJidUser).filter(Boolean));
+          const updatedContacts = [...knownContacts];
 
-          // Persist introduced contacts only for JIDs verified in the incoming mention or group roster.
+          // Persist introduced contacts using canonical group participant JID (p.id) so mentions match WA.
           if (groupContacts && parsedDir.contactsToSave.length > 0) {
-            const validSaveTargets = new Set([...nonBotMentionedJids, ...participantJids]);
             for (const c of parsedDir.contactsToSave) {
-              if (!validSaveTargets.has(c.jid)) continue;
+              const cUser = extractJidUser(c.jid);
+              if (!incomingUsers.has(cUser) && !participantUsers.has(cUser)) continue;
+              const resolved = resolveGroupMember(c.jid, participants, updatedContacts, nonBotMentionedJids);
+              if (!resolved) continue;
               const saved = await groupContacts.upsertContact(jid, {
-                jid: c.jid,
+                jid: resolved.jid,
+                lid: resolved.lid || (c.jid.endsWith('@lid') ? c.jid : ''),
+                phoneNumber: resolved.phoneNumber || (c.jid.endsWith('@s.whatsapp.net') ? c.jid : ''),
                 name: c.name,
                 note: c.note,
                 introducedBy: sender
               });
               if (saved) {
-                allowedJids.add(saved.jid);
+                updatedContacts.push(saved);
                 log(`Kontak grup disimpan: ${saved.name} (${saved.jid}) di ${jid}`, 'info');
               }
             }
           }
 
-          for (const targetJid of parsedDir.mentionTargets) {
-            if (allowedJids.has(targetJid)) {
-              verifiedMentions.add(targetJid);
+          // 1. Replace explicit [[MENTION_SLOT:target]] directives with canonical @user + mentions JID
+          replyText = replyText.replace(/\[\[MENTION_SLOT:([^\]]+)\]\]/g, (_full, rawTarget) => {
+            const resolved = resolveGroupMember(rawTarget, participants, updatedContacts, nonBotMentionedJids);
+            if (!resolved) {
+              const fallbackUser = extractJidUser(rawTarget);
+              return fallbackUser ? `@${fallbackUser}` : '';
+            }
+            verifiedMentions.add(resolved.jid);
+            return `@${resolved.user}`;
+          });
+
+          // 2. Also auto-bind bare @digits (e.g., if AI wrote @116170359312486 without [[MENTION:...]])
+          replyText = replyText.replace(/@(\d{7,18})\b/g, (full, digits) => {
+            const resolved = resolveGroupMember(digits, participants, updatedContacts, nonBotMentionedJids);
+            if (!resolved) return full;
+            verifiedMentions.add(resolved.jid);
+            return `@${resolved.user}`;
+          });
+
+          // 3. Also auto-bind bare @ContactName (e.g., if AI wrote @Gusti instead of [[MENTION:...]])
+          if (updatedContacts.length > 0) {
+            const sortedNames = [...updatedContacts]
+              .flatMap((c) => [c.name, ...(c.aliases || [])])
+              .filter((n) => n && n.length >= 2)
+              .sort((a, b) => b.length - a.length);
+            for (const name of sortedNames) {
+              const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              const nameRe = new RegExp(`@${escaped}(?=\\b|\\s|[.,!?]|$)`, 'gi');
+              if (nameRe.test(replyText)) {
+                const resolved = resolveGroupMember(name, participants, updatedContacts, nonBotMentionedJids);
+                if (resolved) {
+                  verifiedMentions.add(resolved.jid);
+                  replyText = replyText.replace(nameRe, `@${resolved.user}`);
+                }
+              }
             }
           }
 
@@ -530,15 +646,15 @@ export function createMessageHandler({
             if (now - lastPing < mentionAllCooldownMs) {
               replyText += '\n\n_Tag all sedang cooldown sebentar agar aman dari batasan spam WhatsApp._';
             } else {
-              const memberTargets = participantJids.filter(
-                (pJid) => !botIds.includes(jidDecode(pJid)?.user)
-              );
+              const memberTargets = participants
+                .map((p) => p.id)
+                .filter((pJid) => !botIds.includes(jidDecode(pJid)?.user));
               if (memberTargets.length > 0) {
                 for (const pJid of memberTargets) verifiedMentions.add(pJid);
                 mentionAllLastAt.set(jid, now);
                 if (memberTargets.length <= 15) {
                   const tagLine = memberTargets
-                    .map((pJid) => `@${jidDecode(pJid)?.user || pJid.split('@')[0]}`)
+                    .map((pJid) => `@${extractJidUser(pJid)}`)
                     .join(' ');
                   replyText = `${replyText}\n\n${tagLine}`;
                 } else {
@@ -555,8 +671,9 @@ export function createMessageHandler({
             ? `\n\n_Backup AI: ${result.providerLabel} (${result.model})_`
             : '';
 
+        const mentionsList = Array.from(verifiedMentions);
         await sendTextAndTrack(jid, `${replyText}${footer}`, msg, {
-          mentions: Array.from(verifiedMentions),
+          mentions: mentionsList,
           isAiReply: true
         });
 
@@ -571,7 +688,7 @@ export function createMessageHandler({
         });
         await onCommandExecuted?.();
         log(
-          `Balasan AI terkirim ke ${jid} via ${result.provider} (${result.model})${result.usedFallback ? ' [fallback]' : ''}`,
+          `Balasan AI terkirim ke ${jid} via ${result.provider} (${result.model})${mentionsList.length ? ` [mentions:${mentionsList.length}]` : ''}${result.usedFallback ? ' [fallback]' : ''}`,
           'success'
         );
       } catch (err) {

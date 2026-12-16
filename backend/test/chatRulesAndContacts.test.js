@@ -16,7 +16,9 @@ function createMockHarness({ nowRef, aiReplyFn, groupContacts, aiMemory, partici
     user: { id: '628000000:1@s.whatsapp.net', lid: '999000@lid' },
     async sendPresenceUpdate() {},
     async groupMetadata() {
-      return { participants: participants.map((id) => ({ id })) };
+      return {
+        participants: participants.map((p) => (typeof p === 'string' ? { id: p } : p))
+      };
     },
     async sendMessage(jid, content, opts) {
       seq += 1;
@@ -276,4 +278,75 @@ test('Gen Z rough tone detection triggers only on rough user input and normalize
   const parsed = parseAiDirectives('Halo [[MENTION:628123@s.whatsapp.net]] [[MENTION_ALL]]');
   assert.deepEqual(parsed.mentionTargets, ['628123@s.whatsapp.net']);
   assert.equal(parsed.mentionAll, true);
+});
+
+test('Personal mention resolves LID->PN canonical JID and auto-binds bare @digits and @ContactName', async (t) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wabot-lid-'));
+  t.after(async () => fs.rm(tmpDir, { recursive: true, force: true }));
+
+  const nowRef = { now: 3_000_000 };
+  const contactStore = new GroupContactStore({ contactsFile: path.join(tmpDir, 'contacts.json') });
+  const groupJid = '120363999@g.us';
+  const botJid = '628000000@s.whatsapp.net';
+  const userA = '628111111@s.whatsapp.net';
+  const gustiPn = '6285155999999@s.whatsapp.net';
+  const gustiLid = '116170359312486@lid';
+
+  // Simulate legacy contact already stored as @lid (exact state from Ratel Cell)
+  await contactStore.upsertContact('admin', groupJid, {
+    jid: gustiLid,
+    name: 'Gusti',
+    note: 'mas gusti'
+  });
+
+  let nextAiText = '';
+  const { handler, sentMessages } = createMockHarness({
+    nowRef,
+    participants: [
+      { id: botJid },
+      { id: userA },
+      { id: gustiPn, lid: gustiLid }
+    ],
+    groupContacts: {
+      listContacts: (g) => contactStore.listContacts('admin', g),
+      upsertContact: (g, c) => contactStore.upsertContact('admin', g, c)
+    },
+    aiReplyFn: async () => ({
+      text: nextAiText,
+      provider: 'gemini',
+      model: 'gemini-3.1-flash-lite',
+      usedFallback: false
+    })
+  });
+
+  // Case A: AI writes bare @116170359312486 (exact screenshot output without [[MENTION:...]])
+  nextAiText = 'siap, gaskeun! @116170359312486 dipanggil nih sama lo.';
+  await handler({
+    key: { id: 'l1', remoteJid: groupJid, participant: userA },
+    message: {
+      extendedTextMessage: {
+        text: '@628000000 /ai coba lu tag mas gusti',
+        contextInfo: { mentionedJid: [botJid] }
+      }
+    }
+  });
+  const replyA = sentMessages.at(-1);
+  assert.deepEqual(replyA.content.mentions, [gustiPn]);
+  assert.equal(replyA.content.text, 'siap, gaskeun! @6285155999999 dipanggil nih sama lo.');
+
+  // Case B: AI writes bare @Gusti -> auto-converted to canonical @user + mentions
+  nowRef.now += 10_000;
+  nextAiText = 'woy @Gusti dicariin nih!';
+  await handler({
+    key: { id: 'l2', remoteJid: groupJid, participant: userA },
+    message: {
+      extendedTextMessage: {
+        text: 'tag lagi dong',
+        contextInfo: { stanzaId: replyA.id, participant: botJid }
+      }
+    }
+  });
+  const replyB = sentMessages.at(-1);
+  assert.deepEqual(replyB.content.mentions, [gustiPn]);
+  assert.equal(replyB.content.text, 'woy @6285155999999 dicariin nih!');
 });

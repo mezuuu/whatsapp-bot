@@ -82,7 +82,11 @@ export class GroupContactStore {
     return Object.values(bucket);
   }
 
-  async upsertContact(sessionId, groupJid, { jid, name, note = '', introducedBy = '' }) {
+  async upsertContact(
+    sessionId,
+    groupJid,
+    { jid, lid = '', phoneNumber = '', name, note = '', introducedBy = '' }
+  ) {
     await this.ensureLoaded();
     const cleanJid = String(jid || '').trim();
     const cleanUser = normalizeJidUser(cleanJid);
@@ -108,6 +112,8 @@ export class GroupContactStore {
     const record = {
       jid: cleanJid,
       user: cleanUser,
+      lid: String(lid || existing?.lid || '').trim(),
+      phoneNumber: String(phoneNumber || existing?.phoneNumber || '').trim(),
       name: cleanName,
       aliases: Array.from(aliases).slice(0, 6),
       note: cleanNote || existing?.note || '',
@@ -172,12 +178,11 @@ export function parseAiDirectives(rawText) {
     return '';
   });
 
-  text = text.replace(/\[\[MENTION:([^\]]+)\]\]/gi, (_full, rawJid) => {
-    const jid = String(rawJid || '').trim();
-    const user = normalizeJidUser(jid);
-    if (!jid || !user) return '';
-    mentionTargets.add(jid);
-    return `@${user}`;
+  text = text.replace(/\[\[MENTION:([^\]]+)\]\]/gi, (_full, rawTarget) => {
+    const target = String(rawTarget || '').trim();
+    if (!target) return '';
+    mentionTargets.add(target);
+    return `[[MENTION_SLOT:${target}]]`;
   });
 
   // Clean up accidental double spaces/blank lines left after removing directive tags.
